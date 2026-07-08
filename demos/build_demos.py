@@ -29,7 +29,7 @@ OUT_DIR = HERE / "casts"
 TRANSCRIPT = HERE.parent / "transcripts" / "crab-pulsar-session.txt"
 
 WIDTH = 100
-END_HOLD_S = 9.0  # readable final frame before a looping player restarts
+END_HOLD_S = 9.0  # default readable final frame before a looping player restarts
 
 RESET = "\x1b[0m"
 BOLD = "\x1b[1m"
@@ -42,9 +42,10 @@ YELLOW = "\x1b[33m"
 class Cast:
     """Accumulates asciinema v2 events with human-feeling timing."""
 
-    def __init__(self, title: str, height: int = 28) -> None:
+    def __init__(self, title: str, height: int = 28, end_hold: float = END_HOLD_S) -> None:
         self.title = title
         self.height = height
+        self.end_hold = end_hold
         self.events: list[list] = []
         self.t = 0.8
         self.rng = random.Random(20260707)  # deterministic output
@@ -110,7 +111,7 @@ class Cast:
         # The cast's duration is the timestamp of its LAST EVENT — a trailing
         # pause with no event is silently dropped by players. Emit a harmless
         # final event so the finished frame actually holds before a loop.
-        self.pause(END_HOLD_S)
+        self.pause(self.end_hold)
         self.out(RESET)
         header = {
             "version": 2,
@@ -142,7 +143,7 @@ def crab_pulsar() -> Cast:
     raw = TRANSCRIPT.read_text().rstrip().splitlines()
     lines = [ln.rstrip() for ln in raw]
 
-    c = Cast("Trillian MCP — a real session: finding the Crab Pulsar", height=38)
+    c = Cast("Trillian MCP — a real session: finding the Crab Pulsar", height=38, end_hold=22.0)
 
     # user prompt
     first = next(i for i, ln in enumerate(lines) if ln.strip())
@@ -153,22 +154,22 @@ def crab_pulsar() -> Cast:
         stripped = ln.strip()
         if not stripped:
             if in_table:
-                c.pause(2.5)  # let the table breathe
+                c.pause(4.0)  # let the table breathe
                 in_table = False
             c.newline()
-            c.pause(0.15)
+            c.pause(0.55)
             continue
         if any(ch in TABLE_CHARS for ch in stripped):
             c.out(ln[:WIDTH])
             c.newline()
-            c.pause(0.10)
+            c.pause(0.18)
             in_table = True
             continue
         in_table = False
         if stripped.startswith("Called trillian"):
             c.out(f"  {DIM}{GREEN}⏺{RESET}{DIM} {stripped}{RESET}")
             c.newline()
-            c.pause(1.2)
+            c.pause(1.8)
             continue
         if stripped.startswith("⏺"):
             body = stripped[1:].strip()
@@ -176,15 +177,15 @@ def crab_pulsar() -> Cast:
             for i, wrapped in enumerate(textwrap.wrap(body, WIDTH - 2)):
                 c.out((prefix if i == 0 else "  ") + wrapped)
                 c.newline()
-                c.pause(0.25)
-            c.pause(0.4)
+                c.pause(0.35)
+            c.pause(0.8)
             continue
         # prose (keep the transcript's own indentation feel)
         indent = "  " if ln.startswith(" ") else ""
         for wrapped in textwrap.wrap(stripped, WIDTH - 2 - len(indent)):
             c.out(indent + wrapped)
             c.newline()
-            c.pause(0.22)
+            c.pause(0.35)
     return c
 
 
