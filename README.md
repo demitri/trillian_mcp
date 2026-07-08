@@ -9,12 +9,16 @@ real survey data — catalogs and image holdings, ultraviolet through infrared.
 The demos below are replays of real sessions; every number and identifier is a
 genuine response from the live API.
 
-## What do we know about the sky at the Crab Nebula?
+## A real session: finding the Crab Pulsar
 
-Two catalogs, one question — with a real cross-identification falling out of
-the answer:
+One question — *"What do we know about the sky at the Crab Nebula?"* — and the
+model, given only these six tools, identifies the Crab Pulsar's optical
+counterpart in Gaia by matching its proper motion to the literature value,
+then diagnoses the invisible synchrotron nebula from corrupted 2MASS
+photometry flags. This is the unedited output of an actual session
+([full transcript](transcripts/crab-pulsar-session.txt)):
 
-![Cone searches at the Crab Nebula](demos/svg/crab-nebula.svg)
+![A real session: finding the Crab Pulsar](demos/svg/crab-pulsar.svg)
 
 ## Which images cover this spot?
 

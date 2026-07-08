@@ -1,0 +1,44 @@
+What do we know about the sky at the Crab Nebula?                                                                                                           
+
+⏺ Neat question — and I have live sky-survey tools (Gaia EDR3, 2MASS via Trillian) that can actually query the region. Let me load them and do a cone search around the Crab Nebula (M1, RA ≈ 83.633°, Dec ≈ +22.014°).
+
+  Called trillian 3 times (ctrl+o to expand)
+
+⏺ The colon format is ambiguous to the API. Let me pass decimal degrees explicitly (RA 83.6331°, Dec +22.0145°).
+ 
+  Called trillian 3 times (ctrl+o to expand)
+
+⏺ Fun one. I pointed the survey tools straight at M1 (RA 83.6331°, Dec +22.0145° — SN 1054's remnant in Taurus, ~2 kpc, near the Galactic anticenter). Here's what the catalogs actually say about that patch of sky.
+
+  The headline: the Crab Pulsar is sitting right there in Gaia
+
+  Among the ~130 Gaia EDR3 sources in the 2′ cone, one is unmistakable:
+
+  ┌─────────────────────┬───────────┬────────────┬───────┬────────┬───────┐
+  │      source_id      │    RA     │    Dec     │   G   │  pmRA  │ pmDec │
+  ├─────────────────────┼───────────┼────────────┼───────┼────────┼───────┤
+  │ 3403818172572314624 │ 83.63306° │ +22.01450° │ 16.43 │ −11.82 │ +2.65 │
+  └─────────────────────┴───────────┴────────────┴───────┴────────┴───────┘
+  
+  That position is ~0.5″ from the radio/timing position of PSR B0531+21, and the proper motion is the giveaway — the literature value is μα ≈ −11.8, μδ ≈ +2–4 mas/yr (Kaplan+ 2008). Gaia nailed μα to the second decimal. G = 16.4 matches the pulsar's known optical brightness (V ≈ 16.6). So Gaia has directly detected the optical counterpart of the neutron star that powers the whole nebula. Its EDR3 parallax (0.27 mas) is too noisy to give a real distance — as expected for a ~2 kpc object at G=16.
+
+  The nebula itself is invisible to these catalogs — but it leaves fingerprints
+
+  Gaia and 2MASS are point-source catalogs, so the diffuse synchrotron nebula doesn't appear as an entry. Where it does show up is as corrupted 2MASS photometry. Look at the quality flags: a large fraction of the 2MASS sources near the center carry U/D/E flags and physically impossible colors — e.g. 05343284+2159463 with J=14.2, H=15.1, K=12.8 (H fainter than J and K by a magnitude). Real point sources don't do that; those are extractions sitting on the bright, structured nebular background and the pipeline choking on it. The band of CUU/UDU/DUU sources traces the nebula's glow. Clean AAA sources are the genuine foreground stars.
+
+  Everything else is foreground Taurus field stars
+
+  The two brightest, cleanest objects are ordinary Milky Way stars in front of the remnant:
+  - 2MASS 05342711+2200477 (Gaia G=13.95, ϖ=0.33 mas) — brightest in field, J=11.86 AAA
+  - 2MASS 05343008+2158577 (Gaia G=13.65, ϖ=1.42 mas ≈ 700 pc) — a nearer foreground star
+
+  The rest are the expected G=15–20 anticenter field population — small, scattered parallaxes and proper motions, nothing else physically associated with the remnant.
+
+  Imaging coverage
+
+  file_cone_search returns the 2MASS All-Sky J/H/K FITS tiles (ji/hi/ki0810185.fits, obs 1997-10-18) covering the field, hosted at IRSA — if you want to actually look at the near-IR nebula rather than the point-source catalog.
+
+  ---
+  So, in one line: the catalogs show a sea of foreground Taurus stars, the synchrotron nebula betrayed only by wrecked 2MASS photometry, and — cleanly — the Crab Pulsar itself, ID'd by position + a −11.8 mas/yr proper motion.
+
+  Want me to pull the SDSS/PS1 imaging instead, widen the cone, or chase down the pulsar's proper-motion track across epochs? 

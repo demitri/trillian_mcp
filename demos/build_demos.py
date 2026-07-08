@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
 """Build the animated terminal demos (asciinema v2 .cast files).
 
-Each demo is a scripted replay of a Claude session using the Trillian MCP
-tools. Every tool response shown is a genuine response from
-https://api.trillianverse.org, captured live on 2026-07-07 and trimmed for
-display — no numbers are invented. Rendering to SVG is done by render.sh.
+Two kinds of demo live here:
+
+- Scripted replays (`which_images`, `wont_guess`): short, curated sessions.
+  Every tool response shown is a genuine response from
+  https://api.trillianverse.org, captured live on 2026-07-07 and trimmed for
+  display — no numbers are invented.
+- The transcript replay (`crab_pulsar`): built directly from
+  transcripts/crab-pulsar-session.txt, the unedited output of a real Claude
+  session using these tools. The text file is the source of truth; this
+  script only adds pacing.
+
+Rendering to SVG is done by render.sh.
 
 Usage:  python3 demos/build_demos.py     (writes demos/casts/*.cast)
 """
@@ -16,8 +24,12 @@ import random
 import textwrap
 from pathlib import Path
 
-WIDTH, HEIGHT = 100, 28
-OUT_DIR = Path(__file__).resolve().parent / "casts"
+HERE = Path(__file__).resolve().parent
+OUT_DIR = HERE / "casts"
+TRANSCRIPT = HERE.parent / "transcripts" / "crab-pulsar-session.txt"
+
+WIDTH = 100
+END_HOLD_S = 9.0  # readable final frame before a looping player restarts
 
 RESET = "\x1b[0m"
 BOLD = "\x1b[1m"
@@ -30,8 +42,9 @@ YELLOW = "\x1b[33m"
 class Cast:
     """Accumulates asciinema v2 events with human-feeling timing."""
 
-    def __init__(self, title: str) -> None:
+    def __init__(self, title: str, height: int = 28) -> None:
         self.title = title
+        self.height = height
         self.events: list[list] = []
         self.t = 0.8
         self.rng = random.Random(20260707)  # deterministic output
@@ -94,11 +107,15 @@ class Cast:
         self.pause(0.6)
 
     def write(self, path: Path) -> None:
-        self.pause(4.0)  # hold the finished frame before a player loops
+        # The cast's duration is the timestamp of its LAST EVENT — a trailing
+        # pause with no event is silently dropped by players. Emit a harmless
+        # final event so the finished frame actually holds before a loop.
+        self.pause(END_HOLD_S)
+        self.out(RESET)
         header = {
             "version": 2,
             "width": WIDTH,
-            "height": HEIGHT,
+            "height": self.height,
             "title": self.title,
             "env": {"TERM": "xterm-256color", "SHELL": "/bin/zsh"},
         }
@@ -109,32 +126,65 @@ class Cast:
         print(f"wrote {path}  ({self.t:.1f}s, {len(self.events)} events)")
 
 
-# --- demo 1: ask about the sky -------------------------------------------
+# --- demo 1: the real session (from the unedited transcript) ---------------
 
-def crab_nebula() -> Cast:
-    c = Cast("Trillian MCP — the sky at the Crab Nebula")
-    c.user("What does Trillian know about the sky within 3 arcminutes of the Crab Nebula?")
-    c.tool('gaia_edr3_cone_search(ra: "83.633d", dec: "+22.0145d", radius: "3m")')
-    c.result("241 sources")
-    c.data([
-        '{"source_id": 3403817691532782208, "ra": 83.62537, "dec": 21.98275,',
-        ' "parallax": 1.4185, "pmra": 0.987, "pmdec": 1.524, "phot_g_mean_mag": 13.648}',
-        "…",
-    ])
-    c.tool('two_mass_cone_search(ra: "83.633d", dec: "+22.0145d", radius: "3m")')
-    c.result("185 sources")
-    c.data([
-        '{"ra": 83.625355, "dec": 21.982718, "designation": "05343008+2158577",',
-        ' "j_m": 12.176, "h_m": 11.854, "k_m": 11.712, "ph_qual": "AAA"}',
-        "…",
-    ])
-    c.answer(
-        "Within 3′ of the Crab Nebula, Trillian returns 241 Gaia EDR3 sources and "
-        "185 2MASS point sources. The brightest Gaia star in the field (G = 13.6) is "
-        "the same object as 2MASS 05343008+2158577 (J = 12.2, quality AAA) — the "
-        "positions agree to 0.1″. Its parallax of 1.42 mas places it roughly 700 pc "
-        "away: a foreground star. The Crab itself lies about 2 kpc beyond it."
-    )
+TABLE_CHARS = "┌┬┐├┼┤└┴┘│─"
+
+
+def crab_pulsar() -> Cast:
+    """Replay transcripts/crab-pulsar-session.txt with pacing.
+
+    Line classification: first non-empty line is the user prompt; lines
+    starting with '⏺' open an assistant paragraph; 'Called trillian' lines
+    are collapsed tool-call notes; box-drawing lines are table rows (shown
+    as-is, then held); everything else is prose, revealed line by line.
+    """
+    raw = TRANSCRIPT.read_text().rstrip().splitlines()
+    lines = [ln.rstrip() for ln in raw]
+
+    c = Cast("Trillian MCP — a real session: finding the Crab Pulsar", height=38)
+
+    # user prompt
+    first = next(i for i, ln in enumerate(lines) if ln.strip())
+    c.user(lines[first].strip())
+
+    in_table = False
+    for ln in lines[first + 1:]:
+        stripped = ln.strip()
+        if not stripped:
+            if in_table:
+                c.pause(2.5)  # let the table breathe
+                in_table = False
+            c.newline()
+            c.pause(0.15)
+            continue
+        if any(ch in TABLE_CHARS for ch in stripped):
+            c.out(ln[:WIDTH])
+            c.newline()
+            c.pause(0.10)
+            in_table = True
+            continue
+        in_table = False
+        if stripped.startswith("Called trillian"):
+            c.out(f"  {DIM}{GREEN}⏺{RESET}{DIM} {stripped}{RESET}")
+            c.newline()
+            c.pause(1.2)
+            continue
+        if stripped.startswith("⏺"):
+            body = stripped[1:].strip()
+            prefix = f"{GREEN}⏺{RESET} "
+            for i, wrapped in enumerate(textwrap.wrap(body, WIDTH - 2)):
+                c.out((prefix if i == 0 else "  ") + wrapped)
+                c.newline()
+                c.pause(0.25)
+            c.pause(0.4)
+            continue
+        # prose (keep the transcript's own indentation feel)
+        indent = "  " if ln.startswith(" ") else ""
+        for wrapped in textwrap.wrap(stripped, WIDTH - 2 - len(indent)):
+            c.out(indent + wrapped)
+            c.newline()
+            c.pause(0.22)
     return c
 
 
@@ -195,7 +245,7 @@ def wont_guess() -> Cast:
 
 
 DEMOS = {
-    "crab-nebula": crab_nebula,
+    "crab-pulsar": crab_pulsar,
     "which-images": which_images,
     "wont-guess": wont_guess,
 }
