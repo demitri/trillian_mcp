@@ -1,0 +1,70 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "http://trillianverse.org/schemas/datasets/twomass_request.json",
+	"title": "Trillian API 2MASS Request Schema",
+	"description": "Schema that describes requests for the 2MASS Trillian API.",
+	"type": "object",
+	"properties": {
+		"designation": {
+			"type": "string",
+			"minLength": 16,
+			"maxLength": 17,
+			"pattern": "^[0-9]{8}[+-][0-9]{7}[ABC]{0,1}$"
+		},
+		"j" : {
+			"type" : "string",
+			"pattern" : "^[--]{0,1}[0-9.]+[--]{0,2}[0-9.]+$"
+		},
+		"h" : {
+			"type" : "string",
+			"pattern" : "^[--]{0,1}[0-9.]+[--]{0,2}[0-9.]+$"
+		},
+		"k" : {
+			"type" : "string",
+			"pattern" : "^[--]{0,1}[0-9.]+[--]{0,2}[0-9.]+$"
+		},
+		"ra" : {
+			"type" : "number",
+			"minimum" : 0,
+			"maximum" : 360.0
+		},
+		"dec" : {
+			"type" : "number",
+			"minimum" : -90.0,
+			"maximum" : 90.0
+		},
+		"radius" : {
+			"type" : "number",
+			"minimum" : 0,
+			"maximum" : 3600
+		},
+		"columns": {
+			"oneOf": [
+				{
+					"type": "array",
+					"uniqueItems": true,
+					"minItems": 1,
+					"items": {
+						"type":"string",
+						"enum": ["ra", "dec", "err_maj", "err_min", "err_ang", "designation", "j_m", "j_cmsig", "j_msigcom", "j_snr", "h_m", "h_cmsig", "h_msigcom", "h_snr", "k_m", "k_cmsig", "k_msigcom", "k_snr", "ph_qual", "rd_flg", "bl_flg", "cc_flg", "ndet", "prox", "pxpa", "pxcntr", "gal_contam", "mp_flg", "pts_key", "hemis", "date", "scan", "glon", "glat", "x_scan", "jdate", "j_psfchi", "h_psfchi", "k_psfchi", "j_m_stdap", "j_msig_stdap", "h_m_stdap", "h_msig_stdap", "k_m_stdap", "k_msig_stdap", "dist_edge_ns", "dist_edge_ew", "dist_edge_flg", "dup_src", "use_src", "a", "dist_opt", "phi_opt", "b_m_opt", "vr_m_opt", "nopt_mchs", "ext_key", "scan_key", "coadd_key", "coadd"]
+					}
+				},
+				{
+					"type":"string",
+					"enum": ["ra", "dec", "err_maj", "err_min", "err_ang", "designation", "j_m", "j_cmsig", "j_msigcom", "j_snr", "h_m", "h_cmsig", "h_msigcom", "h_snr", "k_m", "k_cmsig", "k_msigcom", "k_snr", "ph_qual", "rd_flg", "bl_flg", "cc_flg", "ndet", "prox", "pxpa", "pxcntr", "gal_contam", "mp_flg", "pts_key", "hemis", "date", "scan", "glon", "glat", "x_scan", "jdate", "j_psfchi", "h_psfchi", "k_psfchi", "j_m_stdap", "j_msig_stdap", "h_m_stdap", "h_msig_stdap", "k_m_stdap", "k_msig_stdap", "dist_edge_ns", "dist_edge_ew", "dist_edge_flg", "dup_src", "use_src", "a", "dist_opt", "phi_opt", "b_m_opt", "vr_m_opt", "nopt_mchs", "ext_key", "scan_key", "coadd_key", "coadd"]
+				}
+			]
+		}
+	},
+	"oneOf" : [
+		{ "required" : ["ra", "dec", "radius"] },
+		{ "anyOf" : [
+				{ "required" : ["designation"] },
+				{ "required" : ["j_m"] },
+				{ "required" : ["h_m"] },
+				{ "required" : ["k_m"] }
+			]
+		}
+	]
+}
+

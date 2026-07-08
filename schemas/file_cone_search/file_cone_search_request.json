@@ -1,0 +1,71 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://trillianverse.org/schemas/datasets/image-file-query-request",
+    "title": "Trillian API Image File Request Schema",
+    "description": "Schema that describes image file requests for the Trillian API.",
+    "type": "object",
+	"additionalProperties": false,
+	"minProperties": 1,
+    "properties": {
+	    "ra": {
+		    "type": "number",
+		    "minimum": 0,
+		    "maximum": 360.0
+		},
+	    "dec": {
+		    "type": "number",
+		    "minimum": -90,
+		    "maximum": 90
+		},
+	    "radius": {
+		    "oneOf": [
+			    {
+				    "type": "number",
+				    "minimum": 0,
+				    "maximum": 1000
+			    },
+			    {
+				 	"type": "string",
+				 	"pattern": "^[0-9.]+'$"
+			    },
+			    {
+				 	"type": "string",
+				 	"pattern": "^[0-9.]+\"$"
+			    }
+			]
+		},
+		"datasets": {
+			"type": "array",
+			"uniqueItems": true,
+			"minItems": 1,
+			"items": {
+				"type": "string",
+				"oneOf": [
+					{
+						"enum": ["sdss", "galex", "des", "2mass", "wise"]
+					},
+					{
+						"pattern": "^[a-z0-9-_]+\\.[a-z0-9-_]+$"
+					}
+				]
+			}
+		},
+		"channels": {
+			"type": "array",
+			"uniqueItems": true,
+			"minItems": 1,
+			"items": {
+				"type": "string",
+				"oneOf": [
+					{ "pattern": "^[0-9a-z]+\\.[0-9a-z]$" },
+					{ "pattern": "^[0-9a-z]+\\.[0-9a-z]\\.[0-9a-z]$" }
+				]
+			}
+		},
+		"filename-filter": {
+			"type": "string"
+		}
+	},
+	"required": [ "ra", "dec", "radius" ]
+}
+

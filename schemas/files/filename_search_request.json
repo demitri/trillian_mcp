@@ -1,0 +1,38 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "http://trillianverse.org/schemas/datasets/data-filename-query-request",
+    "title": "Trillian API Image File Request Schema",
+    "description": "Schema that describes data filename requests for the Trillian API.",
+    "type": "object",
+	"additionalProperties": false,
+	"minProperties": 1,
+	"properties": {
+		"filename": {
+			"type": "string",
+			"minLength": 4,
+			"maxLength": 255
+		},
+		"uniqueid": {
+			"type": "string",
+			"minLength": 2
+		},
+		"dataset" : {
+			"type" : "string",
+			"enum" : ["2mass", "galex", "sdss", "wise"]
+		},
+		"release" : {
+			"type" : "string",
+			"minLength" : 1,
+			"maxLength" : 15
+		},
+		"limit": {
+			"type": "integer",
+			"minimum": 1
+		},
+		"matching" : {
+			"type" : "string",
+			"enum" : ["startswith", "contains", "endswith"]
+		}
+	},
+	"required": [ "filename" ]
+}

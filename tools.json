@@ -1,0 +1,90 @@
+{
+  "tools": [
+    {
+      "name": "two_mass_cone_search",
+      "description": "Cone search the 2MASS All-Sky catalog. Parameters accept astronomer-friendly strings and are normalized by the service.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ra": {"type": "string", "description": "Right ascension (e.g., 12.5d, 12h34m23s, 12:34:33)"},
+          "dec": {"type": "string", "description": "Declination (e.g., -23.3d, -23:20:36)"},
+          "radius": {"type": "string", "description": "Search radius (e.g., 9 arcsec, 0.01 deg, 10')"},
+          "columns": {"type": "string", "description": "Comma-separated 2MASS columns to return"}
+        },
+        "required": ["ra", "dec", "radius"]
+      }
+    },
+    {
+      "name": "two_mass_lookup",
+      "description": "Lookup a single 2MASS source by designation.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "designation": {"type": "string", "description": "2MASS designation, e.g. 00390556+0003277"},
+          "columns": {"type": "string", "description": "Comma-separated 2MASS columns to return"}
+        },
+        "required": ["designation"]
+      }
+    },
+    {
+      "name": "gaia_edr3_cone_search",
+      "description": "Cone search the Gaia EDR3 source catalog. Parameters accept astronomer-friendly strings and are normalized by the service.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ra": {"type": "string", "description": "Right ascension (e.g., 12.5d, 12h34m23s, 12:34:33)"},
+          "dec": {"type": "string", "description": "Declination (e.g., -23.3d, -23:20:36)"},
+          "radius": {"type": "string", "description": "Search radius (e.g., 70 arcsec, 0.01 deg, 2')"},
+          "columns": {"type": "string", "description": "Comma-separated Gaia EDR3 columns to return"}
+        },
+        "required": ["ra", "dec", "radius"]
+      }
+    },
+    {
+      "name": "gaia_edr3_lookup",
+      "description": "Lookup a single Gaia EDR3 source by source_id.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {"type": "string", "description": "Gaia EDR3 source_id"},
+          "columns": {"type": "string", "description": "Comma-separated Gaia EDR3 columns to return"}
+        },
+        "required": ["source_id"]
+      }
+    },
+    {
+      "name": "file_cone_search",
+      "description": "Find files that contain images overlapping a sky region.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ra": {"type": "string", "description": "Right ascension"},
+          "dec": {"type": "string", "description": "Declination"},
+          "radius": {"type": "string", "description": "Search radius (e.g., 0.09 deg, 10', 350\")"},
+          "datasets": {"type": "string", "description": "Comma-separated dataset names"},
+          "filename_filter": {"type": "string", "description": "Filter results by filename substring"}
+        },
+        "required": ["ra", "dec", "radius"]
+      }
+    },
+    {
+      "name": "filename_search",
+      "description": "Search for files by filename fragment.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "filename": {"type": "string", "description": "Filename fragment"},
+          "path": {"type": "string", "description": "Optional path for disambiguation"},
+          "limit": {"type": "integer", "description": "Maximum number of results"}
+        },
+        "required": ["filename"]
+      }
+    }
+  ]
+}
