@@ -997,6 +997,40 @@ def consistency(r: Results) -> None:
     # it to an enum. Rather than compare the two schemas — which differ
     # legitimately in descriptions and defaults — check the invariant that
     # actually matters: an off-enum value must be refused by the implementation.
+    # Every tool that takes `columns` applies a default set when none is given,
+    # and that default has to be legal in that endpoint's own schema. It was
+    # not, once: the shared WISE default named "designation", which the
+    # designation-lookup schema's 297-column enum does not contain, so every
+    # default wise_allwise_lookup failed validation. A per-tool baseline is
+    # required here so a new tool with a `columns` argument cannot be added
+    # without one.
+    columns_baselines = {
+        "two_mass_cone_search": dict(ra="10d", dec="10d", radius="9 arcsec"),
+        "two_mass_lookup": dict(designation="00390556+0003277"),
+        "gaia_edr3_cone_search": dict(ra="10d", dec="10d", radius="9 arcsec"),
+        "gaia_edr3_lookup": dict(source_id="4038848092638268032"),
+        "wise_allwise_cone_search": dict(ra="10d", dec="10d", radius="9 arcsec"),
+        "wise_allwise_lookup": dict(designation="J234939.38-430146.9"),
+        "galex_gasc_lookup": dict(ggoid="2554106137793265665"),
+        "galex_gasc_region_query": dict(region="[[10,10],[10,11],[11,11]]"),
+    }
+    takes_columns = {
+        name for name in implementations
+        if "columns" in inspect.signature(getattr(server_skeleton, name).__wrapped__).parameters
+    }
+    r.equal("every tool taking `columns` has a default-columns baseline",
+            sorted(takes_columns - set(columns_baselines)), [])
+    r.equal("no default-columns baseline outlives its tool",
+            sorted(set(columns_baselines) - takes_columns), [])
+    for name, baseline in columns_baselines.items():
+        if name not in takes_columns:
+            continue
+        with recording() as rec:
+            result = getattr(server_skeleton, name)(**baseline)
+        r.check(f"{name}: its default column set is legal for its own endpoint",
+                "error" not in result and len(rec.calls) == 1,
+                json.dumps(result)[:200])
+
     #
     # Each probe is a baseline call plus the field to vary. The probe value is
     # asserted to be OUTSIDE the declared enum, so widening tools.json without
