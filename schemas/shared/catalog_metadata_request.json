@@ -1,0 +1,24 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "http://trillian.org/schemas/dataset/shared/catalog_metadata.json",
+    "title": "Trillian API Schema For Catalog Metadata, Request",
+    "description": "Schema that describes requests for catalog metadata.",
+	"additionalProperties": false,
+	"minProperties": 3,
+    "type": "object",
+	"properties": {
+		"dataset": {
+			"type": "string",
+			"enum" : ["gaia", "galex", "sdss", "twomass", "wise"]
+		},
+		"release" : {
+			"type" : "string",
+			"pattern" : "^[a-z0-9_-]+$"
+		},
+		"catalog" : {
+			"type": "string",
+			"pattern": "^[a-z0-9_-]+$"
+		}
+	},
+	"required": ["dataset", "release", "catalog"]
+}

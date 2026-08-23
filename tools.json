@@ -570,6 +570,33 @@
           "region"
         ]
       }
+    },
+    {
+      "name": "catalog_metadata",
+      "description": "Which columns of a catalog are indexed (worth filtering or sorting on).",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "description": "gaia, galex, twomass or wise (note: 'twomass', not '2mass', for this endpoint)"
+          },
+          "release": {
+            "type": "string",
+            "description": "dr2/edr3 (gaia), gr6 (galex), allsky (twomass), allwise (wise)"
+          },
+          "catalog": {
+            "type": "string",
+            "description": "source_catalog, gasc, gasc_seccat, psc or asc"
+          }
+        },
+        "required": [
+          "dataset",
+          "release",
+          "catalog"
+        ]
+      }
     }
   ]
 }

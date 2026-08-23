@@ -355,6 +355,11 @@ def offline_valid(r: Results) -> None:
     r.equal("image cutout: channel", call["params"]["channel"], "nuv")
 
     with recording() as rec:
+        server_skeleton.catalog_metadata("wise", "allwise", "asc")
+        call = rec.call
+    r.equal("catalog metadata: path", call["path"], "/astro/data/wise/allwise/asc/metadata")
+
+    with recording() as rec:
         server_skeleton.file_metadata("frame-irg-004055-1-0111.jpg")
         call = rec.call
     r.equal("file metadata: path", call["path"], "/metadata")
@@ -715,6 +720,12 @@ def offline_invalid(r: Results) -> None:
         r.error_is("image cutout: boxsize above the maximum",
                    server_skeleton.image_cutout("galex", "gr6", "10d", "10d", 1000),
                    ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("catalog metadata: the 2mass/twomass spelling mismatch is named, not translated",
+                   server_skeleton.catalog_metadata("2mass", "allsky", "psc"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("catalog metadata: a combination with no table is refused before the 501",
+                   server_skeleton.catalog_metadata("gaia", "dr9", "source_catalog"),
+                   ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("file record: unsupported dataset",
                    server_skeleton.get_file_record("2mass", "allsky", "x.fits"),
                    ToolErrorCode.VALIDATION_FAILED)

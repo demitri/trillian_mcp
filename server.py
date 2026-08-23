@@ -15,6 +15,7 @@ from mcp.server.fastmcp import FastMCP
 
 from server_skeleton import (
     file_cone_search as file_cone_search_impl,
+    catalog_metadata as catalog_metadata_impl,
     file_metadata as file_metadata_impl,
     filename_search as filename_search_impl,
     fits_header_search as fits_header_search_impl,
@@ -201,6 +202,12 @@ def image_cutout(
 ) -> dict:
     """Request a square image cutout around a sky position. `boxsize` is in pixels (3-500). Supported: galex/gr6 and galex/gr7 (channel fuv or nuv), sdss/dr9, wise/allwise. Returns the SciDDs of the HDUs containing the position; pass one to resolve_scidd for a retrieval URL."""
     return image_cutout_impl(dataset=dataset, release=release, ra=ra, dec=dec, boxsize=boxsize, channel=channel)
+
+
+@mcp.tool()
+def catalog_metadata(dataset: str, release: str, catalog: str) -> dict:
+    """Which columns of a catalog are indexed — the ones worth filtering or sorting on. Supported: gaia/dr2/source_catalog, gaia/edr3/source_catalog, galex/gr6/gasc, galex/gr6/gasc_seccat, twomass/allsky/psc, wise/allwise/asc. Note this endpoint spells 2MASS "twomass" where the rest of the API spells it "2mass"."""
+    return catalog_metadata_impl(dataset=dataset, release=release, catalog=catalog)
 
 
 @mcp.tool()

@@ -2483,6 +2483,72 @@ def galex_gasc_region_query(
     return _envelope(result, path)
 
 
+# The dataset/release/catalog combinations the metadata endpoint has a table
+# for (short_name2table_name in catalog_metadata.py). Anything else is a 501
+# whose body says "a table could not be found", which reads like a server
+# fault rather than an unsupported request.
+#
+# NOTE the spelling: this endpoint calls 2MASS "twomass", while the SciDD
+# registry, the catalog query routes and file datasets all call it "2mass".
+# The two are not reconciled server-side, so a caller who learned "2mass" from
+# list_datasets would get a 501 here. Rather than translate silently — which
+# would hide a real inconsistency and mislead anyone reading the tool's output
+# — the mismatch is named.
+CATALOG_METADATA_TABLES = {
+    ("gaia", "dr2", "source_catalog"),
+    ("gaia", "edr3", "source_catalog"),
+    ("galex", "gr6", "gasc"),
+    ("galex", "gr6", "gasc_seccat"),
+    ("twomass", "allsky", "psc"),
+    ("wise", "allwise", "asc"),
+}
+
+DATASET_SPELLING_HERE = {"2mass": "twomass"}
+
+
+@tool
+def catalog_metadata(dataset: str, release: str, catalog: str) -> Dict[str, Any]:
+    """
+    Which columns of a catalog are indexed
+    (``GET /astro/data/{dataset}/{release}/{catalog}/metadata``).
+
+    An indexed column is one worth filtering or sorting on; the rest are
+    returned but not searchable at speed. Note this endpoint spells 2MASS
+    "twomass" where the rest of the API spells it "2mass".
+    """
+    preferred = DATASET_SPELLING_HERE.get(dataset)
+    if preferred:
+        return refusal(
+            ToolErrorCode.INVALID_ARGUMENT, ConstraintSource.SERVER,
+            field="dataset", value=dataset,
+            message=(
+                f"This endpoint spells that dataset '{preferred}', not '{dataset}' — "
+                "unlike the catalog searches and the SciDD registry, which use "
+                f"'{dataset}'. The two spellings are not reconciled server-side. Retry "
+                f"with dataset='{preferred}'."
+            ))
+
+    request_data = {"dataset": dataset, "release": release, "catalog": catalog}
+    validation_error = _validate("shared/catalog_metadata_request.json", request_data)
+    if validation_error:
+        return validation_error
+
+    if (dataset, release, catalog) not in CATALOG_METADATA_TABLES:
+        return refusal(
+            ToolErrorCode.INVALID_ARGUMENT, ConstraintSource.SERVER,
+            field="catalog", value=f"{dataset}.{release}.{catalog}",
+            available=sorted(".".join(entry) for entry in CATALOG_METADATA_TABLES),
+            message=(
+                f"The metadata endpoint has no table for '{dataset}.{release}.{catalog}'. "
+                "Asking anyway returns a 501 whose body reads like a server fault. It "
+                f"serves {sorted('.'.join(entry) for entry in CATALOG_METADATA_TABLES)}."
+            ))
+
+    path = f"/astro/data/{dataset}/{release}/{catalog}/metadata"
+    result = _request(path, {})
+    return _envelope(result, path)
+
+
 def main() -> None:
     raise SystemExit(
         "This is a skeleton. Wire these tool functions into your MCP SDK of choice. "
