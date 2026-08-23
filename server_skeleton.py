@@ -157,6 +157,31 @@ class AngleParseError(ValueError):
         self.cause = cause
 
 
+#: Error codes that refuse the caller's input. Every one of these MUST carry a
+#: `constraint` naming why (see ConstraintSource); the offline tests enforce
+#: it. The remaining codes describe an outcome rather than a refusal —
+#: request_failed, endpoint_unavailable, non_json_response, resolution_failed,
+#: server_schema_defect — and carry no constraint.
+INPUT_REFUSAL_CODES = frozenset({
+    ToolErrorCode.VALIDATION_FAILED,
+    ToolErrorCode.INVALID_ARGUMENT,
+    ToolErrorCode.AMBIGUOUS_UNITS,
+    ToolErrorCode.RADIUS_TOO_LARGE,
+    ToolErrorCode.UNKNOWN_COLUMN,
+})
+
+
+def refusal(code: ToolErrorCode, source: ConstraintSource, **fields: Any) -> Dict[str, Any]:
+    """
+    Build a refusal of the caller's input.
+
+    Every refusal goes through here so that naming the constraint's source is
+    part of constructing one, not something to remember: a bound this service
+    imposes must never read as something the server would reject.
+    """
+    return {"error": code.value, "constraint": source.value, **fields}
+
+
 class AmbiguousUnitError(ValueError):
     def __init__(self, field: str, value: str, question: str) -> None:
         super().__init__(question)
@@ -333,11 +358,10 @@ def _validate(schema_relative_path: str, data: Dict[str, Any]) -> Optional[Dict[
     try:
         validate(instance=data, schema=_load_schema(schema_relative_path))
     except ValidationError as exc:
-        return {
-            "error": ToolErrorCode.VALIDATION_FAILED.value,
-            "message": exc.message,
-            "path": list(exc.path),
-        }
+        # The schema is a copy of the server's, so this is the server's rule.
+        return refusal(
+            ToolErrorCode.VALIDATION_FAILED, ConstraintSource.SERVER,
+            message=exc.message, path=list(exc.path))
     return None
 
 
@@ -346,6 +370,7 @@ def _radius_too_large_error(radius_arcsec: float) -> Optional[Dict[str, Any]]:
     if radius_arcsec > CATALOG_CONE_MAX_RADIUS_ARCSEC:
         return {
             "error": ToolErrorCode.RADIUS_TOO_LARGE.value,
+            "constraint": ConstraintSource.SERVER.value,
             "field": "radius",
             "value_arcsec": radius_arcsec,
             "maximum_arcsec": CATALOG_CONE_MAX_RADIUS_ARCSEC,
@@ -466,6 +491,7 @@ def tool(func):
         except AngleParseError as exc:
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.REPRESENTATION.value,
                 "field": exc.field,
                 "value": exc.value,
                 "message": (
@@ -477,6 +503,7 @@ def tool(func):
         except EmptyListArgument as exc:
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value,
                 "field": exc.field,
                 "value": exc.value,
                 "message": f"`{exc.field}` was given as {exc.value!r}, which names nothing. {exc.reason}",
@@ -616,6 +643,7 @@ def _unknown_columns_error(
 
     return {
         "error": ToolErrorCode.UNKNOWN_COLUMN.value,
+        "constraint": ConstraintSource.SERVER.value,
         "catalog": catalog,
         "unknown_columns": unknown,
         "did_you_mean": suggestions,
@@ -765,6 +793,7 @@ def resolve_scidd(scidd: str) -> Dict[str, Any]:
     if not scidd or not scidd.strip():
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.SERVER.value,
             "field": "scidd",
             "message": "A SciDD identifier is required, e.g. scidd:/astro/data/gaia/dr2/source/4295806720",
         }
@@ -774,6 +803,7 @@ def resolve_scidd(scidd: str) -> Dict[str, Any]:
         # round trip and gives the same answer.
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.SERVER.value,
             "field": "scidd",
             "message": "A SciDD may not exceed 2048 octets (SciDD 1.0 G8); this one does.",
         }
@@ -878,6 +908,7 @@ def get_catalog_columns(dataset: str, catalog: str, release: Optional[str] = Non
     if dataset not in datasets:
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.SERVER.value,
             "field": "dataset",
             "value": dataset,
             "available": sorted(datasets),
@@ -888,6 +919,7 @@ def get_catalog_columns(dataset: str, catalog: str, release: Optional[str] = Non
     if catalog not in catalogs:
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.SERVER.value,
             "field": "catalog",
             "value": catalog,
             "available": sorted(catalogs),
@@ -905,6 +937,7 @@ def get_catalog_columns(dataset: str, catalog: str, release: Optional[str] = Non
         if release not in entry.get("releases", []):
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.SERVER.value,
                 "field": "release",
                 "value": release,
                 "available": entry.get("releases", []),
@@ -952,7 +985,8 @@ def two_mass_cone_search(
         dec_deg = _parse_dec(dec)
         radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
     except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field, "value": exc.value, "question": exc.question}
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value, "field": exc.field, "value": exc.value, "question": exc.question}
 
     radius_error = _radius_too_large_error(radius_arcsec)
     if radius_error:
@@ -1047,7 +1081,8 @@ def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str]
         dec_deg = _parse_dec(dec)
         radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
     except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field, "value": exc.value, "question": exc.question}
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value, "field": exc.field, "value": exc.value, "question": exc.question}
 
     radius_error = _radius_too_large_error(radius_arcsec)
     if radius_error:
@@ -1092,6 +1127,7 @@ def gaia_edr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str,
     except ValueError:
         return {
             "error": ToolErrorCode.VALIDATION_FAILED.value,
+            "constraint": ConstraintSource.SERVER.value,
             "message": "source_id must be an integer",
             "path": ["source_id"],
         }
@@ -1138,7 +1174,8 @@ def file_cone_search(
         ra_deg = _parse_ra(ra)
         dec_deg = _parse_dec(dec)
     except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field, "value": exc.value, "question": exc.question}
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value, "field": exc.field, "value": exc.value, "question": exc.question}
 
     radius_value = _radius_for_file_cone_search(radius, default_unit=u.deg)
 
@@ -1203,6 +1240,7 @@ def filename_search(
             # a broader search than was asked for.
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value,
                 "field": field,
                 "value": given,
                 "message": (
@@ -1226,6 +1264,7 @@ def filename_search(
             # so a third segment would silently not be applied.
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value,
                 "field": "dataset",
                 "value": dataset,
                 "message": (
@@ -1399,8 +1438,8 @@ def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Opt
     if len(text) > MAX_JSON_ARGUMENT_LENGTH:
         return None, {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
-            "field": field,
             "constraint": ConstraintSource.CLIENT_POLICY.value,
+            "field": field,
             "message": (
                 f"`{field}` is {len(text)} characters; this service sends at most "
                 f"{MAX_JSON_ARGUMENT_LENGTH}. Nothing it sends needs to be that large."
@@ -1414,8 +1453,8 @@ def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Opt
     except OversizedNumber as exc:
         return None, {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
-            "field": field,
             "constraint": ConstraintSource.CLIENT_POLICY.value,
+            "field": field,
             "message": (
                 f"`{field}` contains a number of {len(exc.args[0])} characters; this "
                 f"service sends at most {MAX_NUMERIC_LITERAL_LENGTH}. The server has no "
@@ -1427,6 +1466,7 @@ def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Opt
         # unwind through the MCP layer.
         return None, {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.REPRESENTATION.value,
             "field": field,
             "message": f"`{field}` is nested too deeply to parse ({expected}).",
         }
@@ -1445,6 +1485,7 @@ def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Opt
     except (ValueError, TypeError) as exc:
         return None, {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.REPRESENTATION.value,
             "field": field,
             "value": text[:200],
             "message": f"`{field}` must be JSON ({expected}); it could not be parsed: {exc}",
@@ -1479,6 +1520,7 @@ def _vertices_error(field: str, vertices: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(vertices, list):
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.SERVER.value,
             "field": field,
             "message": f"`{field}` must be an array of [ra, dec] pairs in degrees.",
         }
@@ -1486,6 +1528,7 @@ def _vertices_error(field: str, vertices: Any) -> Optional[Dict[str, Any]]:
         if not isinstance(vertex, list) or len(vertex) != 2:
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.SERVER.value,
                 "field": field,
                 "vertex_index": index,
                 "vertex": vertex,
@@ -1498,6 +1541,7 @@ def _vertices_error(field: str, vertices: Any) -> Optional[Dict[str, Any]]:
         if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in vertex):
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.SERVER.value,
                 "field": field,
                 "vertex_index": index,
                 "vertex": vertex,
@@ -1506,6 +1550,7 @@ def _vertices_error(field: str, vertices: Any) -> Optional[Dict[str, Any]]:
         if not 0 <= ra_value <= 360 or not -90 <= dec_value <= 90:
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.SERVER.value,
                 "field": field,
                 "vertex_index": index,
                 "vertex": vertex,
@@ -1553,7 +1598,8 @@ def images_containing_point(
         ra_deg = _parse_ra(ra)
         dec_deg = _parse_dec(dec)
     except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field,
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value, "field": exc.field,
                 "value": exc.value, "question": exc.question}
 
     params: Dict[str, Any] = {"ra": ra_deg, "dec": dec_deg}
@@ -1568,6 +1614,7 @@ def images_containing_point(
         if limit > IMAGES_CONTAINING_POINT_SERVER_LIMIT:
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value,
                 "field": "limit",
                 "value": limit,
                 "maximum": IMAGES_CONTAINING_POINT_SERVER_LIMIT,
@@ -1726,6 +1773,7 @@ def fits_header_search(
         if given is not None and not given.strip():
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value,
                 "field": field,
                 "value": given,
                 "message": (
@@ -1743,6 +1791,7 @@ def fits_header_search(
         # match what the caller asked for, with nothing to say so.
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.CLIENT_POLICY.value,
             "field": "header_query",
             "ignored_arguments": supplied_simple,
             "message": (
@@ -1765,6 +1814,7 @@ def fits_header_search(
         elif keyword_operator:
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value,
                 "field": "keyword_operator",
                 "message": "`keyword_operator` says how to match a `keyword`, but no keyword was given.",
             }
@@ -1772,6 +1822,7 @@ def fits_header_search(
             if value_operator is None:
                 return {
                     "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                    "constraint": ConstraintSource.SERVER.value,
                     "field": "value_operator",
                     "message": ("A `value` needs a `value_operator`: is / contains / starts with / "
                                 "ends with for text, or equals / greater than / less than for numbers."),
@@ -1783,6 +1834,7 @@ def fits_header_search(
                 if not _is_number_string(value):
                     return {
                         "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                        "constraint": ConstraintSource.SERVER.value,
                         "field": "value",
                         "value": value,
                         "message": (
@@ -1831,9 +1883,9 @@ def fits_header_search(
                     if not math.isfinite(number):
                         return {
                             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                            "constraint": ConstraintSource.REPRESENTATION.value,
                             "field": "value",
                             "value": value,
-                            "constraint": ConstraintSource.REPRESENTATION.value,
                             "message": (
                                 f"{value!r} is not a finite number, so it cannot be "
                                 f"compared with '{value_operator}'."
@@ -1847,6 +1899,7 @@ def fits_header_search(
     else:
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.CLIENT_POLICY.value,
             "field": "keyword",
             "message": ("Give a `keyword` (e.g. TELESCOP), or a `value` with a "
                         "`value_operator`, or a full `header_query` JSON array. A header "
@@ -1898,7 +1951,8 @@ def image_cutout(
         ra_deg = _parse_ra(ra)
         dec_deg = _parse_dec(dec)
     except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field,
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value, "field": exc.field,
                 "value": exc.value, "question": exc.question}
 
     if dataset in ("2mass", "twomass"):
@@ -1937,6 +1991,7 @@ def image_cutout(
     if f"{dataset}.{release}" not in CUTOUT_RADIUS_TABLE_KEYS:
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.SERVER.value,
             "field": "release",
             "value": f"{dataset}.{release}",
             "available": CUTOUT_REACHABLE,
@@ -2004,7 +2059,6 @@ def get_file_record(dataset: str, release: str, filename: str) -> Dict[str, Any]
 # what is really "you did not say which columns you wanted".
 # ----------------------------------------------------------------------------
 
-DEFAULT_GAIA_DR2_COLUMNS = "source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag"
 DEFAULT_WISE_COLUMNS = "designation,ra,dec,w1mpro,w2mpro,w3mpro,w4mpro"
 # The AllWISE *designation-lookup* request schema enumerates 297 columns and
 # "designation" is not among them (the query schema's 298 include it). Asking
@@ -2044,19 +2098,37 @@ def _twomass_uniqueid_error(uniqueid: str) -> Optional[Dict[str, Any]]:
     malformed value is a 500 rather than an answer.
     """
     parts = uniqueid.split(".")
-    problem = None
+
+    # What the server actually fails on: filenameUniqueIDtoRelativePath does an
+    # unguarded three-way split and an int() on the scan number. Anything else
+    # it accepts — "abcdefgh.x.55" becomes "cdefghx/s055/image" and simply
+    # matches nothing — so the rest of the canonical format is our rule, not
+    # the server's, and is labelled that way.
     if len(parts) != 3:
-        problem = "it is not three dot-separated parts"
-    else:
-        date, hemisphere, scan = parts
-        # ASCII digits only: str.isdigit() is true for characters like "²",
-        # which the server's int() then rejects with a 500.
+        return refusal(
+            ToolErrorCode.INVALID_ARGUMENT, ConstraintSource.SERVER,
+            field="uniqueid", value=uniqueid,
+            message=(f"A 2MASS uniqueid is yyyymmdd.hemisphere.scan, e.g. '19980420.n.55'; "
+                     f"{uniqueid!r} is not three dot-separated parts, which the endpoint "
+                     "does not check and would fail on with a server error."))
+
+    date, hemisphere, scan = parts
+    # ASCII digits only: str.isdigit() is true for characters like "²",
+    # which the server's int() then rejects with a 500.
+    if not re.fullmatch(r"[0-9]+", scan):
+        return refusal(
+            ToolErrorCode.INVALID_ARGUMENT, ConstraintSource.SERVER,
+            field="uniqueid", value=uniqueid,
+            message=(f"The scan number in {uniqueid!r} is {scan!r}, which is not a number. "
+                     "The endpoint converts it without checking and would fail with a "
+                     "server error."))
+
+    problem = None
+    if True:
         if not re.fullmatch(r"[0-9]{8}", date):
             problem = f"'{date}' is not an 8-digit yyyymmdd date"
         elif hemisphere not in ("n", "s"):
             problem = f"'{hemisphere}' is not a hemisphere ('n' or 's')"
-        elif not re.fullmatch(r"[0-9]+", scan):
-            problem = f"'{scan}' is not a scan number (ASCII digits)"
         elif len(scan) > MAX_SCAN_DIGITS:
             # The server would convert this happily — it int()s the value and
             # formats it with a MINIMUM width. This bound is ours, and is
@@ -2075,17 +2147,15 @@ def _twomass_uniqueid_error(uniqueid: str) -> Optional[Dict[str, Any]]:
             }
     if problem is None:
         return None
-    return {
-        "error": ToolErrorCode.INVALID_ARGUMENT.value,
-        "field": "uniqueid",
-        "value": uniqueid,
-        "constraint": ConstraintSource.SERVER.value,
-        "message": (
+    return refusal(
+        ToolErrorCode.INVALID_ARGUMENT, ConstraintSource.CLIENT_POLICY,
+        field="uniqueid", value=uniqueid,
+        message=(
             f"A 2MASS uniqueid is yyyymmdd.hemisphere.scan, e.g. '19980420.n.55'; "
-            f"{uniqueid!r} is not ({problem}). The endpoint does not check this and "
-            "would fail with a server error."
-        ),
-    }
+            f"{uniqueid!r} is not ({problem}). The endpoint would accept it and simply "
+            "match nothing, which reads as 'no such file' rather than 'malformed "
+            "identifier', so it is refused here instead."
+        ))
 
 
 def _filename_search_admission_error(
@@ -2105,6 +2175,7 @@ def _filename_search_admission_error(
     if matching in UNBOUNDED_MATCHING_MODES:
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.CLIENT_POLICY.value,
             "field": "matching",
             "value": matching,
             "message": (
@@ -2123,6 +2194,7 @@ def _filename_search_admission_error(
     if "%" in wildcard_free:
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.SERVER.value,
             "field": "filename",
             "value": filename,
             "message": (
@@ -2139,6 +2211,7 @@ def _filename_search_admission_error(
         if not dataset:
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.SERVER.value,
                 "field": "dataset",
                 "message": ("`uniqueid` needs a `dataset` as well — the endpoint reads the "
                             "dataset as soon as a uniqueid is given, and errors without one. "
@@ -2147,6 +2220,7 @@ def _filename_search_admission_error(
         if dataset.split(".")[0] != "2mass":
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.SERVER.value,
                 "field": "uniqueid",
                 "value": uniqueid,
                 "message": (f"`uniqueid` lookup is implemented for 2MASS only, not "
@@ -2168,6 +2242,7 @@ def _filename_search_admission_error(
 
     return {
         "error": ToolErrorCode.INVALID_ARGUMENT.value,
+        "constraint": ConstraintSource.CLIENT_POLICY.value,
         "field": "dataset",
         "message": (
             f"This search — {filename!r}"
@@ -2189,6 +2264,7 @@ def _twomass_release_error(release: str) -> Optional[Dict[str, Any]]:
         return None
     return {
         "error": ToolErrorCode.INVALID_ARGUMENT.value,
+        "constraint": ConstraintSource.CLIENT_POLICY.value,
         "field": "release",
         "value": release,
         "available": list(TWOMASS_RELEASES),
@@ -2199,93 +2275,6 @@ def _twomass_release_error(release: str) -> Optional[Dict[str, Any]]:
             "request is refused rather than answered with mislabelled data."
         ),
     }
-
-
-@tool
-def gaia_dr2_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] = None) -> Dict[str, Any]:
-    """
-    Cone search the Gaia DR2 source catalog
-    (``GET /astro/data/gaia/dr2/source_catalog/cone-search``).
-
-    DR2 and EDR3 are different reductions of overlapping data: EDR3 has the
-    better astrometry, DR2 the radial velocities. Prefer EDR3 unless DR2 is
-    specifically wanted.
-    """
-    if columns is None:
-        columns = DEFAULT_GAIA_DR2_COLUMNS
-    try:
-        ra_deg = _parse_ra(ra)
-        dec_deg = _parse_dec(dec)
-        radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
-    except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field,
-                "value": exc.value, "question": exc.question}
-
-    radius_error = _radius_too_large_error(radius_arcsec)
-    if radius_error:
-        return radius_error
-
-    params: Dict[str, Any] = {"ra": ra_deg, "dec": dec_deg, "radius": radius_arcsec}
-    column_list = _parse_columns(columns)
-    if column_list:
-        params["columns"] = column_list
-        column_error = _unknown_columns_error(
-            "gaia/dr2/gaia_dr2_cone_search_request.json",
-            column_list,
-            "Gaia DR2 (source)",
-            'Call get_catalog_columns("gaia", "source", release="dr2") for the real names.',
-        )
-        if column_error:
-            return column_error
-
-    validation_error = _validate("gaia/dr2/gaia_dr2_cone_search_request.json", params)
-    if validation_error:
-        return validation_error
-
-    params["columns"] = _columns_param(column_list)
-    path = "/astro/data/gaia/dr2/source_catalog/cone-search"
-    result = _request(path, params)
-    return _envelope(result, path)
-
-
-@tool
-def gaia_dr2_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str, Any]:
-    """Look up a single Gaia DR2 source by source_id (``GET /astro/data/gaia/dr2/{source_id}``)."""
-    try:
-        source_id_int = int(source_id)
-    except ValueError:
-        return {
-            "error": ToolErrorCode.VALIDATION_FAILED.value,
-            "message": "source_id must be an integer",
-            "path": ["source_id"],
-        }
-
-    if columns is None:
-        columns = DEFAULT_GAIA_DR2_COLUMNS
-    request_data: Dict[str, Any] = {"release": "dr2", "source_id": source_id_int}
-    column_list = _parse_columns(columns)
-    if column_list:
-        request_data["columns"] = column_list
-        column_error = _unknown_columns_error(
-            "gaia/dr2/gaia_dr2_source_id_request.json",
-            column_list,
-            "Gaia DR2 (source)",
-            'Call get_catalog_columns("gaia", "source", release="dr2") for the real names.',
-        )
-        if column_error:
-            return column_error
-
-    validation_error = _validate("gaia/dr2/gaia_dr2_source_id_request.json", request_data)
-    if validation_error:
-        return validation_error
-
-    path = f"/astro/data/gaia/dr2/{source_id_int}"
-    column_param = _columns_param(column_list)
-    if column_param:
-        path = f"{path}/dm/{column_param}"
-
-    result = _request(path, {})
-    return _envelope(result, path)
 
 
 @tool
@@ -2343,7 +2332,8 @@ def wise_allwise_cone_search(
         dec_deg = _parse_dec(dec)
         radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
     except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field,
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value, "field": exc.field,
                 "value": exc.value, "question": exc.question}
 
     radius_error = _radius_too_large_error(radius_arcsec)
@@ -2396,6 +2386,7 @@ def galex_gasc_lookup(ggoid: str, columns: Optional[str] = None) -> Dict[str, An
     except ValueError:
         return {
             "error": ToolErrorCode.VALIDATION_FAILED.value,
+            "constraint": ConstraintSource.SERVER.value,
             "message": "ggoid must be an integer",
             "path": ["ggoid"],
         }
@@ -2444,6 +2435,7 @@ def galex_gasc_region_query(
     if catalog not in GALEX_ASC_CATALOGS:
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.SERVER.value,
             "field": "catalog",
             "value": catalog,
             "available": list(GALEX_ASC_CATALOGS),

@@ -90,6 +90,18 @@ class Results:
             result.get("error") == code.value,
             f"expected error {code.value!r}, got {json.dumps(result)[:300]}",
         )
+        # Every refusal of the caller's input must name why it was refused —
+        # the server's rule, a representation limit, or this service's own
+        # policy. Checked on each one rather than promised in a docstring,
+        # because three review rounds running found a bound of ours described
+        # as something the server would reject.
+        if code in server_skeleton.INPUT_REFUSAL_CODES:
+            self.check(
+                f"{name}: names its constraint source",
+                result.get("constraint") in {source.value for source
+                                             in server_skeleton.ConstraintSource},
+                f"constraint={result.get('constraint')!r} in {json.dumps(result)[:200]}",
+            )
 
 
 # A registry payload shaped like the real one, for the tools that read it
@@ -173,19 +185,6 @@ def offline_valid(r: Results) -> None:
         call = rec.call
     r.equal("gaia edr3 lookup: path", call["path"],
             "/astro/data/gaia/edr3/4038848092638268032/dm/ra,dec")
-
-    with recording() as rec:
-        server_skeleton.gaia_dr2_cone_search(ra="12.34d", dec="-34.56d", radius="30 arcsec")
-        call = rec.call
-    r.equal("gaia dr2 cone: path", call["path"], "/astro/data/gaia/dr2/source_catalog/cone-search")
-    r.equal("gaia dr2 cone: default columns",
-            call["params"]["columns"], server_skeleton.DEFAULT_GAIA_DR2_COLUMNS)
-
-    with recording() as rec:
-        server_skeleton.gaia_dr2_lookup("4038848092638268032")
-        call = rec.call
-    r.check("gaia dr2 lookup: default columns in path",
-            call["path"].startswith("/astro/data/gaia/dr2/4038848092638268032/dm/"), call["path"])
 
     with recording() as rec:
         server_skeleton.wise_allwise_lookup("J234939.38-430146.9", columns="ra,dec")
@@ -393,13 +392,6 @@ def offline_invalid(r: Results) -> None:
         r.error_is("gaia edr3 lookup: out-of-range source_id",
                    server_skeleton.gaia_edr3_lookup("12"),
                    ToolErrorCode.VALIDATION_FAILED)
-        r.error_is("gaia dr2 cone: unknown column named",
-                   server_skeleton.gaia_dr2_cone_search(ra="10d", dec="10d", radius="10 arcsec",
-                                                        columns="ra,dec,parralax"),
-                   ToolErrorCode.UNKNOWN_COLUMN)
-        r.error_is("gaia dr2 lookup: non-integer source_id",
-                   server_skeleton.gaia_dr2_lookup("abc"),
-                   ToolErrorCode.VALIDATION_FAILED)
         r.error_is("wise lookup: malformed designation",
                    server_skeleton.wise_allwise_lookup("J1234"),
                    ToolErrorCode.VALIDATION_FAILED)
@@ -584,7 +576,7 @@ def offline_invalid(r: Results) -> None:
                    server_skeleton.two_mass_cone_search(ra="over there", dec="10d", radius="9 arcsec"),
                    ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("uninterpretable radius becomes invalid_argument",
-                   server_skeleton.gaia_dr2_cone_search(ra="10d", dec="10d", radius="wide"),
+                   server_skeleton.wise_allwise_cone_search(ra="10d", dec="10d", radius="wide"),
                    ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("uninterpretable dec becomes invalid_argument",
                    server_skeleton.images_containing_point(ra="10d", dec="way over yonder"),

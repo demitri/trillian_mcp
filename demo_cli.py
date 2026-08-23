@@ -14,8 +14,6 @@ from server_skeleton import (
     gaia_edr3_lookup,
     file_metadata,
     fits_header_search,
-    gaia_dr2_cone_search,
-    gaia_dr2_lookup,
     galex_gasc_lookup,
     galex_gasc_region_query,
     get_catalog_columns,
@@ -125,16 +123,6 @@ def main() -> None:
     record_cmd.add_argument("--release", required=True)
     record_cmd.add_argument("--filename", required=True)
 
-    dr2_cone = subparsers.add_parser("gaia-dr2-cone-search")
-    dr2_cone.add_argument("--ra", required=True)
-    dr2_cone.add_argument("--dec", required=True, help="Use --dec=-23:20:36 to avoid flag parsing.")
-    dr2_cone.add_argument("--radius", required=True)
-    dr2_cone.add_argument("--columns")
-
-    dr2_lookup = subparsers.add_parser("gaia-dr2-lookup")
-    dr2_lookup.add_argument("--source-id", required=True)
-    dr2_lookup.add_argument("--columns")
-
     wise_lookup = subparsers.add_parser("wise-allwise-lookup")
     wise_lookup.add_argument("--designation", required=True)
     wise_lookup.add_argument("--columns")
@@ -217,10 +205,6 @@ def main() -> None:
         result = file_metadata(args.fileid)
     elif args.command == "file-record":
         result = get_file_record(args.dataset, args.release, args.filename)
-    elif args.command == "gaia-dr2-cone-search":
-        result = gaia_dr2_cone_search(args.ra, args.dec, args.radius, columns=args.columns)
-    elif args.command == "gaia-dr2-lookup":
-        result = gaia_dr2_lookup(args.source_id, columns=args.columns)
     elif args.command == "wise-allwise-lookup":
         result = wise_allwise_lookup(args.designation, columns=args.columns)
     elif args.command == "wise-allwise-cone-search":

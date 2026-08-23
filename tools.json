@@ -459,58 +459,6 @@
       }
     },
     {
-      "name": "gaia_dr2_cone_search",
-      "description": "Cone search the Gaia DR2 source catalog. Prefer EDR3 unless DR2 is specifically wanted.",
-      "input_schema": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "ra": {
-            "type": "string",
-            "description": "Right ascension"
-          },
-          "dec": {
-            "type": "string",
-            "description": "Declination"
-          },
-          "radius": {
-            "type": "string",
-            "description": "Search radius (e.g., 30 arcsec, 0.01 deg, 2')"
-          },
-          "columns": {
-            "type": "string",
-            "description": "Comma-separated Gaia DR2 columns"
-          }
-        },
-        "required": [
-          "ra",
-          "dec",
-          "radius"
-        ]
-      }
-    },
-    {
-      "name": "gaia_dr2_lookup",
-      "description": "Look up a single Gaia DR2 source by source_id.",
-      "input_schema": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "source_id": {
-            "type": "string",
-            "description": "Gaia DR2 source_id"
-          },
-          "columns": {
-            "type": "string",
-            "description": "Comma-separated Gaia DR2 columns"
-          }
-        },
-        "required": [
-          "source_id"
-        ]
-      }
-    },
-    {
       "name": "wise_allwise_lookup",
       "description": "Look up a single WISE AllWISE source by designation.",
       "input_schema": {

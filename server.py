@@ -18,8 +18,6 @@ from server_skeleton import (
     file_metadata as file_metadata_impl,
     filename_search as filename_search_impl,
     fits_header_search as fits_header_search_impl,
-    gaia_dr2_cone_search as gaia_dr2_cone_search_impl,
-    gaia_dr2_lookup as gaia_dr2_lookup_impl,
     gaia_edr3_cone_search as gaia_edr3_cone_search_impl,
     gaia_edr3_lookup as gaia_edr3_lookup_impl,
     galex_gasc_lookup as galex_gasc_lookup_impl,
@@ -221,18 +219,6 @@ def get_file_record(dataset: str, release: str, filename: str) -> dict:
 # ---------------------------------------------------------------------------
 # Further catalogs
 # ---------------------------------------------------------------------------
-
-@mcp.tool()
-def gaia_dr2_cone_search(ra: str, dec: str, radius: str, columns: str | None = None) -> dict:
-    """Cone search the Gaia DR2 source catalog. Prefer gaia_edr3_cone_search unless DR2 is specifically wanted: EDR3 has the better astrometry, DR2 the radial velocities. Use strings for ra/dec; include the sign for dec. Default columns: source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag."""
-    return gaia_dr2_cone_search_impl(ra=ra, dec=dec, radius=radius, columns=columns)
-
-
-@mcp.tool()
-def gaia_dr2_lookup(source_id: str, columns: str | None = None) -> dict:
-    """Look up a single Gaia DR2 source by source_id. Note that source_id values are not stable between DR2 and EDR3."""
-    return gaia_dr2_lookup_impl(source_id=source_id, columns=columns)
-
 
 @mcp.tool()
 def wise_allwise_lookup(designation: str, columns: str | None = None) -> dict:
