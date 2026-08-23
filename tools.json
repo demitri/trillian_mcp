@@ -75,6 +75,10 @@
           "columns": {
             "type": "string",
             "description": "Comma-separated 2MASS columns to return"
+          },
+          "release": {
+            "type": "string",
+            "description": "2MASS release (default allsky, the only one indexed)"
           }
         },
         "required": [
@@ -98,6 +102,10 @@
           "columns": {
             "type": "string",
             "description": "Comma-separated 2MASS columns to return"
+          },
+          "release": {
+            "type": "string",
+            "description": "2MASS release (default allsky, the only one indexed)"
           }
         },
         "required": [
@@ -449,6 +457,171 @@
           "dataset",
           "release",
           "filename"
+        ]
+      }
+    },
+    {
+      "name": "gaia_dr2_cone_search",
+      "description": "Cone search the Gaia DR2 source catalog. Prefer EDR3 unless DR2 is specifically wanted.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ra": {
+            "type": "string",
+            "description": "Right ascension"
+          },
+          "dec": {
+            "type": "string",
+            "description": "Declination"
+          },
+          "radius": {
+            "type": "string",
+            "description": "Search radius (e.g., 30 arcsec, 0.01 deg, 2')"
+          },
+          "columns": {
+            "type": "string",
+            "description": "Comma-separated Gaia DR2 columns"
+          }
+        },
+        "required": [
+          "ra",
+          "dec",
+          "radius"
+        ]
+      }
+    },
+    {
+      "name": "gaia_dr2_lookup",
+      "description": "Look up a single Gaia DR2 source by source_id.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "description": "Gaia DR2 source_id"
+          },
+          "columns": {
+            "type": "string",
+            "description": "Comma-separated Gaia DR2 columns"
+          }
+        },
+        "required": [
+          "source_id"
+        ]
+      }
+    },
+    {
+      "name": "wise_allwise_lookup",
+      "description": "Look up a single WISE AllWISE source by designation.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "designation": {
+            "type": "string",
+            "description": "AllWISE designation, e.g. J234939.38-430146.9"
+          },
+          "columns": {
+            "type": "string",
+            "description": "Comma-separated AllWISE columns"
+          }
+        },
+        "required": [
+          "designation"
+        ]
+      }
+    },
+    {
+      "name": "wise_allwise_cone_search",
+      "description": "Cone search the WISE AllWISE source catalog (mid-infrared, W1-W4).",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ra": {
+            "type": "string",
+            "description": "Right ascension"
+          },
+          "dec": {
+            "type": "string",
+            "description": "Declination"
+          },
+          "radius": {
+            "type": "string",
+            "description": "Search radius (e.g., 30 arcsec, 0.01 deg, 2')"
+          },
+          "columns": {
+            "type": "string",
+            "description": "Comma-separated AllWISE columns"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3000,
+            "description": "Maximum rows"
+          }
+        },
+        "required": [
+          "ra",
+          "dec",
+          "radius"
+        ]
+      }
+    },
+    {
+      "name": "galex_gasc_lookup",
+      "description": "Look up a single GALEX GR6 All-Sky Survey Catalog source by ggoid.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ggoid": {
+            "type": "string",
+            "description": "GALEX ggoid"
+          },
+          "columns": {
+            "type": "string",
+            "description": "Comma-separated GASC columns"
+          }
+        },
+        "required": [
+          "ggoid"
+        ]
+      }
+    },
+    {
+      "name": "galex_gasc_region_query",
+      "description": "Query the GALEX GR6 GASC (ultraviolet) over a sky region.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "region": {
+            "type": "string",
+            "description": "JSON array of 3 to 100 [ra, dec] pairs in degrees"
+          },
+          "catalog": {
+            "type": "string",
+            "enum": [
+              "primary",
+              "secondary"
+            ],
+            "description": "Which GASC source list (default primary)"
+          },
+          "columns": {
+            "type": "string",
+            "description": "Comma-separated GASC columns"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Maximum rows"
+          }
+        },
+        "required": [
+          "region"
         ]
       }
     }

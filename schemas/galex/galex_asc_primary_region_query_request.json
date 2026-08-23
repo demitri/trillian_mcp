@@ -1,0 +1,55 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "http://trillianverse.org/schemas/datasets/galex_gr6_asc_primary_request.json",
+	"title": "Trillian API GALEX ASC Primary Catalog Region Request Schema",
+	"description": "Schema that describes region requests for the GALEX ASC Primary Catalog Trillian API.",
+	"type": "object",
+	"additionalProperties": false,
+	"properties" : {
+		"region" : {
+			"type" : "array",
+			"minItems": 3,
+			"maxItems": 100,
+			"items" : {
+				"type" : "array",
+				"items": {
+					"type": "number",
+					"minItems": 2,
+					"maxItems": 2
+				}
+			}
+		},
+		"ra" : {
+			"type" : "array",
+			"items" : {
+				"type" : "number",
+				"minItems" : 2,
+				"maxItems" : 2
+			}
+		},
+		"dec" : {
+			"type" : "array",
+			"items" : {
+				"type" : "number",
+				"minItems" : 2,
+				"maxItems" : 2
+			}
+		},
+		"columns" : {
+			"type" : "array",
+			"items" : {
+				"type" : "string",
+				"enum" : ["ggoid", "tilenum", "ra", "dec", "e_bv", "glon", "glat", "fov_radius", "flux_nuv", "fluxerr_nuv", "mag_nuv", "magerr_nuv", "s2n_nuv", "flux_fuv", "fluxerr_fuv", "mag_fuv", "magerr_fuv", "s2n_fuv", "bkgrnd_flux_nuv", "bkgrnd_flux_fuv", "eff_exptime_nuv", "eff_exptime_fuv", "artifact_nuv", "artifact_fuv", "poserr", "number_mcat", "flux_d3p0_nuv", "flux_d4p5_nuv", "flux_d7p5_nuv", "flux_d12p0_nuv", "flux_d18p0_nuv", "flux_d25p5_nuv", "flux_d34p5_nuv", "fluxerr_d3p0_nuv", "fluxerr_d4p5_nuv", "fluxerr_d7p5_nuv", "fluxerr_d12p0_nuv", "fluxerr_d18p0_nuv", "fluxerr_d25p5_nuv", "fluxerr_d34p5_nuv", "mag_d3p0_nuv", "mag_d4p5_nuv", "mag_d7p5_nuv", "mag_d12p0_nuv", "mag_d18p0_nuv", "mag_d25p5_nuv", "mag_d34p5_nuv", "magerr_d3p0_nuv", "magerr_d4p5_nuv", "magerr_d7p5_nuv", "magerr_d12p0_nuv", "magerr_d18p0_nuv", "magerr_d25p5_nuv", "magerr_d34p5_nuv", "flux20_radius_nuv", "flux50_radius_nuv", "flux80_radius_nuv", "flux90_radius_nuv", "flux95_radius_nuv", "flux_max_nuv", "x_image", "y_image", "xpeak_image", "ypeak_image", "semimajor", "posang", "semiminor", "semimajorerr", "semiminorerr", "posangerr", "fwhm_nuv", "flags_nuv", "class_star", "flux_d3p0_fuv", "flux_d4p5_fuv", "flux_d7p5_fuv", "flux_d12p0_fuv", "flux_d18p0_fuv", "flux_d25p5_fuv", "flux_d34p5_fuv", "fluxerr_d3p0_fuv", "fluxerr_d4p5_fuv", "fluxerr_d7p5_fuv", "fluxerr_d12p0_fuv", "fluxerr_d18p0_fuv", "fluxerr_d25p5_fuv", "fluxerr_d34p5_fuv", "mag_d3p0_fuv", "mag_d4p5_fuv", "mag_d7p5_fuv", "mag_d12p0_fuv", "mag_d18p0_fuv", "mag_d25p5_fuv", "mag_d34p5_fuv", "magerr_d3p0_fuv", "magerr_d4p5_fuv", "magerr_d7p5_fuv", "magerr_d12p0_fuv", "magerr_d18p0_fuv", "magerr_d25p5_fuv", "magerr_d34p5_fuv", "flux20_radius_fuv", "flux50_radius_fuv", "flux80_radius_fuv", "flux90_radius_fuv", "flux95_radius_fuv", "fwhm_fuv", "flags_fuv", "tile", "exptime_fuv", "exptime_nuv", "name", "bkgrnd_mag_nuv", "bkgrnd_mag_fuv", "hp_pixel", "extended", "flux_3ul_fuv", "mag_3ul_fuv", "flux_d6p0_3ul_fuv", "mag_d6p0_3ul_fuv", "manflag"]
+			}
+		},
+		"format" : {
+			"type" : "string",
+			"enum" : ["records", "table"]
+		},
+		"limit" : {
+			"type" : "integer",
+			"minimum" : 1
+		}
+	},
+	"required" : [ "region" ]
+}

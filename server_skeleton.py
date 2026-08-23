@@ -728,7 +728,17 @@ def get_catalog_columns(dataset: str, catalog: str, release: Optional[str] = Non
 
 @tool
 @tool
-def two_mass_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] = None) -> Dict[str, Any]:
+def two_mass_cone_search(
+    ra: str,
+    dec: str,
+    radius: str,
+    columns: Optional[str] = None,
+    release: str = "allsky",
+) -> Dict[str, Any]:
+    release_error = _twomass_release_error(release)
+    if release_error:
+        return release_error
+    release = release.lower()
     if columns is None:
         columns = DEFAULT_TWOMASS_COLUMNS
     try:
@@ -742,7 +752,10 @@ def two_mass_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] 
     if radius_error:
         return radius_error
 
+    # The endpoint puts `release` into the record it validates, so it is
+    # included here for fidelity (the query schema does not constrain it).
     params: Dict[str, Any] = {
+        "release": release,
         "ra": ra_deg,
         "dec": dec_deg,
         "radius": radius_arcsec,
@@ -769,16 +782,25 @@ def two_mass_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] 
     if column_param:
         params["columns"] = column_param
 
-    result = _request("/astro/data/2mass/allsky/query", params)
+    wire = {k: v for k, v in params.items() if k != "release"}
+    result = _request(f"/astro/data/2mass/{release}/query", wire)
     return {"status": result.status, "data": result.data}
 
 
 @tool
-def two_mass_lookup(designation: str, columns: Optional[str] = None) -> Dict[str, Any]:
-    # The 2MASS All-Sky release is implied by the endpoint path below
-    # (/astro/data/2mass/allsky/...); the designation request schema requires
-    # "release", so supply it here for validation to mirror what the API sees.
-    params: Dict[str, Any] = {"release": "allsky", "designation": designation}
+def two_mass_lookup(
+    designation: str,
+    columns: Optional[str] = None,
+    release: str = "allsky",
+) -> Dict[str, Any]:
+    # The designation request schema requires "release", so it is supplied for
+    # validation to mirror what the API sees. Its enum accepts only the served
+    # release, which is checked first so the answer names the problem.
+    release_error = _twomass_release_error(release)
+    if release_error:
+        return release_error
+    release = release.lower()
+    params: Dict[str, Any] = {"release": release, "designation": designation}
 
     column_list = _parse_columns(columns)
     if column_list:
@@ -799,7 +821,7 @@ def two_mass_lookup(designation: str, columns: Optional[str] = None) -> Dict[str
         return validation_error
 
     column_param = _columns_param(column_list)
-    path = f"/astro/data/2mass/allsky/{designation}"
+    path = f"/astro/data/2mass/{release}/{designation}"
     if column_param:
         path = f"{path}/dm/{column_param}"
 
@@ -1395,6 +1417,338 @@ def get_file_record(dataset: str, release: str, filename: str) -> Dict[str, Any]
 
     path = f"/astro/data/{dataset}/{release}/files/{filename}"
     result = _request(path, {})
+    unavailable = _endpoint_unavailable(result, path)
+    if unavailable:
+        return unavailable
+    return {"status": result.status, "data": result.data}
+
+
+# ----------------------------------------------------------------------------
+# Tier 3 catalogs: Gaia DR2, WISE AllWISE, GALEX GASC
+#
+# Every one of these sends explicit `columns`. Left to itself the API runs
+# SELECT *, and the strict response schemas (additionalProperties:false over a
+# curated subset) then 500 on validation — a bare "internal server error" for
+# what is really "you did not say which columns you wanted".
+# ----------------------------------------------------------------------------
+
+DEFAULT_GAIA_DR2_COLUMNS = "source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag"
+DEFAULT_WISE_COLUMNS = "designation,ra,dec,w1mpro,w2mpro,w3mpro,w4mpro"
+DEFAULT_GALEX_GASC_COLUMNS = "ggoid,ra,dec,mag_nuv,mag_fuv,e_bv"
+
+# The 2MASS routes are release-parameterized, but every one of them queries
+# dataset_twomass.psc regardless of the release in the path — so a request for
+# some other release would come back holding All-Sky rows under the wrong
+# label. Only the registered release is accepted; the rest is refused with the
+# reason rather than answered wrongly. (The registry registers exactly this
+# one; get a live list with list_datasets against a branch server.)
+TWOMASS_RELEASES = ("allsky",)
+
+# The two GALEX ASC region-query endpoints differ only in whether the rows
+# carry `manflag`, which is why the server has two routes rather than a flag.
+GALEX_ASC_CATALOGS = ("primary", "secondary")
+
+
+def _twomass_release_error(release: str) -> Optional[Dict[str, Any]]:
+    if release.lower() in TWOMASS_RELEASES:
+        return None
+    return {
+        "error": ToolErrorCode.INVALID_ARGUMENT.value,
+        "field": "release",
+        "value": release,
+        "available": list(TWOMASS_RELEASES),
+        "message": (
+            f"'{release}' is not a served 2MASS release. Trillian indexes the 2MASS "
+            f"point source catalog for {list(TWOMASS_RELEASES)}. The endpoint would "
+            "answer with All-Sky rows whatever release is named in the path, so the "
+            "request is refused rather than answered with mislabelled data."
+        ),
+    }
+
+
+@tool
+def gaia_dr2_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Cone search the Gaia DR2 source catalog
+    (``GET /astro/data/gaia/dr2/source_catalog/cone-search``).
+
+    DR2 and EDR3 are different reductions of overlapping data: EDR3 has the
+    better astrometry, DR2 the radial velocities. Prefer EDR3 unless DR2 is
+    specifically wanted.
+    """
+    if columns is None:
+        columns = DEFAULT_GAIA_DR2_COLUMNS
+    try:
+        ra_deg = _parse_ra(ra)
+        dec_deg = _parse_dec(dec)
+        radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
+    except AmbiguousUnitError as exc:
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field,
+                "value": exc.value, "question": exc.question}
+
+    radius_error = _radius_too_large_error(radius_arcsec)
+    if radius_error:
+        return radius_error
+
+    params: Dict[str, Any] = {"ra": ra_deg, "dec": dec_deg, "radius": radius_arcsec}
+    column_list = _parse_columns(columns)
+    if column_list:
+        params["columns"] = column_list
+        column_error = _unknown_columns_error(
+            "gaia/dr2/gaia_dr2_cone_search_request.json",
+            column_list,
+            "Gaia DR2 (source)",
+            'Call get_catalog_columns("gaia", "source", release="dr2") for the real names.',
+        )
+        if column_error:
+            return column_error
+
+    validation_error = _validate("gaia/dr2/gaia_dr2_cone_search_request.json", params)
+    if validation_error:
+        return validation_error
+
+    params["columns"] = _columns_param(column_list)
+    result = _request("/astro/data/gaia/dr2/source_catalog/cone-search", params)
+    return {"status": result.status, "data": result.data}
+
+
+@tool
+def gaia_dr2_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str, Any]:
+    """Look up a single Gaia DR2 source by source_id (``GET /astro/data/gaia/dr2/{source_id}``)."""
+    try:
+        source_id_int = int(source_id)
+    except ValueError:
+        return {
+            "error": ToolErrorCode.VALIDATION_FAILED.value,
+            "message": "source_id must be an integer",
+            "path": ["source_id"],
+        }
+
+    request_data: Dict[str, Any] = {"release": "dr2", "source_id": source_id_int}
+    column_list = _parse_columns(columns)
+    if column_list:
+        request_data["columns"] = column_list
+        column_error = _unknown_columns_error(
+            "gaia/dr2/gaia_dr2_source_id_request.json",
+            column_list,
+            "Gaia DR2 (source)",
+            'Call get_catalog_columns("gaia", "source", release="dr2") for the real names.',
+        )
+        if column_error:
+            return column_error
+
+    validation_error = _validate("gaia/dr2/gaia_dr2_source_id_request.json", request_data)
+    if validation_error:
+        return validation_error
+
+    path = f"/astro/data/gaia/dr2/{source_id_int}"
+    column_param = _columns_param(column_list)
+    if column_param:
+        path = f"{path}/dm/{column_param}"
+
+    result = _request(path, {})
+    return {"status": result.status, "data": result.data}
+
+
+@tool
+def wise_allwise_lookup(designation: str, columns: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Look up a single WISE AllWISE source by designation
+    (``GET /astro/data/wise/allwisesc/{designation}``).
+
+    Designations look like ``J234939.38-430146.9``.
+    """
+    if columns is None:
+        columns = DEFAULT_WISE_COLUMNS
+    request_data: Dict[str, Any] = {"designation": designation}
+    column_list = _parse_columns(columns)
+    if column_list:
+        request_data["columns"] = column_list
+        column_error = _unknown_columns_error(
+            "wise/wise_allwisesc_designation_request.json",
+            column_list,
+            "WISE AllWISE (asc)",
+            'Call get_catalog_columns("wise", "asc") for the real names.',
+        )
+        if column_error:
+            return column_error
+
+    validation_error = _validate("wise/wise_allwisesc_designation_request.json", request_data)
+    if validation_error:
+        return validation_error
+
+    path = f"/astro/data/wise/allwisesc/{designation}"
+    column_param = _columns_param(column_list)
+    if column_param:
+        path = f"{path}/dm/{column_param}"
+
+    result = _request(path, {})
+    return {"status": result.status, "data": result.data}
+
+
+@tool
+def wise_allwise_cone_search(
+    ra: str,
+    dec: str,
+    radius: str,
+    columns: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Cone search the WISE AllWISE source catalog
+    (``GET /astro/data/wise/allwise/asc/query``).
+    """
+    if columns is None:
+        columns = DEFAULT_WISE_COLUMNS
+    try:
+        ra_deg = _parse_ra(ra)
+        dec_deg = _parse_dec(dec)
+        radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
+    except AmbiguousUnitError as exc:
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field,
+                "value": exc.value, "question": exc.question}
+
+    radius_error = _radius_too_large_error(radius_arcsec)
+    if radius_error:
+        return radius_error
+
+    # `format` is included because the endpoint defaults it to "records" before
+    # validating, so this mirrors the record the server will check.
+    params: Dict[str, Any] = {
+        "ra": ra_deg,
+        "dec": dec_deg,
+        "radius": radius_arcsec,
+        "format": "records",
+    }
+    if limit is not None:
+        params["limit"] = int(limit)
+
+    column_list = _parse_columns(columns)
+    if column_list:
+        params["columns"] = column_list
+        column_error = _unknown_columns_error(
+            "wise/wise_allwisesc_query_request.json",
+            column_list,
+            "WISE AllWISE (asc)",
+            'Call get_catalog_columns("wise", "asc") for the real names.',
+        )
+        if column_error:
+            return column_error
+
+    validation_error = _validate("wise/wise_allwisesc_query_request.json", params)
+    if validation_error:
+        return validation_error
+
+    params["columns"] = _columns_param(column_list)
+    result = _request("/astro/data/wise/allwise/asc/query", params)
+    return {"status": result.status, "data": result.data}
+
+
+@tool
+def galex_gasc_lookup(ggoid: str, columns: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Look up a single GALEX All-Sky Survey Catalog (GASC) source by ggoid
+    (``GET /astro/data/galex/gr6/gasc/{ggoid}``).
+    """
+    if columns is None:
+        columns = DEFAULT_GALEX_GASC_COLUMNS
+    try:
+        ggoid_int = int(ggoid)
+    except ValueError:
+        return {
+            "error": ToolErrorCode.VALIDATION_FAILED.value,
+            "message": "ggoid must be an integer",
+            "path": ["ggoid"],
+        }
+
+    request_data: Dict[str, Any] = {"ggoid": ggoid_int}
+    column_list = _parse_columns(columns)
+    if column_list:
+        request_data["columns"] = column_list
+        column_error = _unknown_columns_error(
+            "galex/galex_asc_primary_ggoid_request.json",
+            column_list,
+            "GALEX GR6 GASC",
+            'Call get_catalog_columns("galex", "gasc") for the real names.',
+        )
+        if column_error:
+            return column_error
+
+    validation_error = _validate("galex/galex_asc_primary_ggoid_request.json", request_data)
+    if validation_error:
+        return validation_error
+
+    path = f"/astro/data/galex/gr6/gasc/{ggoid_int}"
+    column_param = _columns_param(column_list)
+    if column_param:
+        path = f"{path}/dm/{column_param}"
+
+    result = _request(path, {})
+    return {"status": result.status, "data": result.data}
+
+
+@tool
+def galex_gasc_region_query(
+    region: str,
+    catalog: str = "primary",
+    columns: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Query the GALEX GR6 GASC over a sky region
+    (``GET /astro/data/galex/gr6/gasc/{primary|secondary}/region-query``).
+
+    `region` is a JSON array of 3–100 [ra, dec] pairs in degrees. `catalog`
+    selects the primary or secondary source list; they are separate endpoints
+    because the secondary rows carry an extra `manflag` column.
+    """
+    if catalog not in GALEX_ASC_CATALOGS:
+        return {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": "catalog",
+            "value": catalog,
+            "available": list(GALEX_ASC_CATALOGS),
+            "message": f"`catalog` must be one of {list(GALEX_ASC_CATALOGS)}.",
+        }
+    if columns is None:
+        columns = DEFAULT_GALEX_GASC_COLUMNS
+
+    vertices, error = _parse_json_argument(
+        "region", region, "an array of 3 to 100 [ra, dec] pairs in degrees")
+    if error:
+        return error
+
+    params: Dict[str, Any] = {"region": vertices, "format": "records"}
+    if limit is not None:
+        params["limit"] = int(limit)
+
+    column_list = _parse_columns(columns)
+    if column_list:
+        params["columns"] = column_list
+        column_error = _unknown_columns_error(
+            "galex/galex_asc_primary_region_query_request.json",
+            column_list,
+            "GALEX GR6 GASC",
+            'Call get_catalog_columns("galex", "gasc") for the real names.',
+        )
+        if column_error:
+            return column_error
+
+    validation_error = _validate("galex/galex_asc_primary_region_query_request.json", params)
+    if validation_error:
+        return validation_error
+
+    # The endpoint reads `region` as a JSON string in the query parameter and
+    # `columns` as one comma-separated string.
+    wire: Dict[str, Any] = {"region": json.dumps(vertices), "format": "records"}
+    if limit is not None:
+        wire["limit"] = int(limit)
+    column_param = _columns_param(column_list)
+    if column_param:
+        wire["columns"] = column_param
+
+    path = f"/astro/data/galex/gr6/gasc/{catalog}/region-query"
+    result = _request(path, wire)
     unavailable = _endpoint_unavailable(result, path)
     if unavailable:
         return unavailable

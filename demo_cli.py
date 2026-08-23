@@ -14,6 +14,10 @@ from server_skeleton import (
     gaia_edr3_lookup,
     file_metadata,
     fits_header_search,
+    gaia_dr2_cone_search,
+    gaia_dr2_lookup,
+    galex_gasc_lookup,
+    galex_gasc_region_query,
     get_catalog_columns,
     get_file_record,
     image_cutout,
@@ -21,6 +25,8 @@ from server_skeleton import (
     images_in_polygon,
     list_datasets,
     resolve_scidd,
+    wise_allwise_cone_search,
+    wise_allwise_lookup,
     two_mass_cone_search,
     two_mass_lookup,
 )
@@ -37,10 +43,12 @@ def main() -> None:
     two_mass_cone.add_argument("--dec", required=True, help="Use --dec=-23:20:36 to avoid flag parsing.")
     two_mass_cone.add_argument("--radius", required=True)
     two_mass_cone.add_argument("--columns")
+    two_mass_cone.add_argument("--release", default="allsky")
 
     two_mass_lookup_cmd = subparsers.add_parser("two-mass-lookup")
     two_mass_lookup_cmd.add_argument("--designation", required=True)
     two_mass_lookup_cmd.add_argument("--columns")
+    two_mass_lookup_cmd.add_argument("--release", default="allsky")
 
     gaia_cone = subparsers.add_parser("gaia-edr3-cone-search")
     gaia_cone.add_argument("--ra", required=True)
@@ -117,12 +125,43 @@ def main() -> None:
     record_cmd.add_argument("--release", required=True)
     record_cmd.add_argument("--filename", required=True)
 
+    dr2_cone = subparsers.add_parser("gaia-dr2-cone-search")
+    dr2_cone.add_argument("--ra", required=True)
+    dr2_cone.add_argument("--dec", required=True, help="Use --dec=-23:20:36 to avoid flag parsing.")
+    dr2_cone.add_argument("--radius", required=True)
+    dr2_cone.add_argument("--columns")
+
+    dr2_lookup = subparsers.add_parser("gaia-dr2-lookup")
+    dr2_lookup.add_argument("--source-id", required=True)
+    dr2_lookup.add_argument("--columns")
+
+    wise_lookup = subparsers.add_parser("wise-allwise-lookup")
+    wise_lookup.add_argument("--designation", required=True)
+    wise_lookup.add_argument("--columns")
+
+    wise_cone = subparsers.add_parser("wise-allwise-cone-search")
+    wise_cone.add_argument("--ra", required=True)
+    wise_cone.add_argument("--dec", required=True, help="Use --dec=-23:20:36 to avoid flag parsing.")
+    wise_cone.add_argument("--radius", required=True)
+    wise_cone.add_argument("--columns")
+    wise_cone.add_argument("--limit", type=int)
+
+    galex_lookup = subparsers.add_parser("galex-gasc-lookup")
+    galex_lookup.add_argument("--ggoid", required=True)
+    galex_lookup.add_argument("--columns")
+
+    galex_region = subparsers.add_parser("galex-gasc-region-query")
+    galex_region.add_argument("--region", required=True, help='JSON, e.g. "[[10,10],[10,11],[11,11]]"')
+    galex_region.add_argument("--catalog", default="primary", choices=["primary", "secondary"])
+    galex_region.add_argument("--columns")
+    galex_region.add_argument("--limit", type=int)
+
     args = parser.parse_args()
 
     if args.command == "two-mass-cone-search":
-        result = two_mass_cone_search(args.ra, args.dec, args.radius, columns=args.columns)
+        result = two_mass_cone_search(args.ra, args.dec, args.radius, columns=args.columns, release=args.release)
     elif args.command == "two-mass-lookup":
-        result = two_mass_lookup(args.designation, columns=args.columns)
+        result = two_mass_lookup(args.designation, columns=args.columns, release=args.release)
     elif args.command == "gaia-edr3-cone-search":
         result = gaia_edr3_cone_search(args.ra, args.dec, args.radius, columns=args.columns)
     elif args.command == "gaia-edr3-lookup":
@@ -178,6 +217,22 @@ def main() -> None:
         result = file_metadata(args.fileid)
     elif args.command == "file-record":
         result = get_file_record(args.dataset, args.release, args.filename)
+    elif args.command == "gaia-dr2-cone-search":
+        result = gaia_dr2_cone_search(args.ra, args.dec, args.radius, columns=args.columns)
+    elif args.command == "gaia-dr2-lookup":
+        result = gaia_dr2_lookup(args.source_id, columns=args.columns)
+    elif args.command == "wise-allwise-lookup":
+        result = wise_allwise_lookup(args.designation, columns=args.columns)
+    elif args.command == "wise-allwise-cone-search":
+        result = wise_allwise_cone_search(
+            args.ra, args.dec, args.radius, columns=args.columns, limit=args.limit
+        )
+    elif args.command == "galex-gasc-lookup":
+        result = galex_gasc_lookup(args.ggoid, columns=args.columns)
+    elif args.command == "galex-gasc-region-query":
+        result = galex_gasc_region_query(
+            args.region, catalog=args.catalog, columns=args.columns, limit=args.limit
+        )
     else:
         raise SystemExit(f"Unknown command: {args.command}")
 

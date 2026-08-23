@@ -18,8 +18,12 @@ from server_skeleton import (
     file_metadata as file_metadata_impl,
     filename_search as filename_search_impl,
     fits_header_search as fits_header_search_impl,
+    gaia_dr2_cone_search as gaia_dr2_cone_search_impl,
+    gaia_dr2_lookup as gaia_dr2_lookup_impl,
     gaia_edr3_cone_search as gaia_edr3_cone_search_impl,
     gaia_edr3_lookup as gaia_edr3_lookup_impl,
+    galex_gasc_lookup as galex_gasc_lookup_impl,
+    galex_gasc_region_query as galex_gasc_region_query_impl,
     get_catalog_columns as get_catalog_columns_impl,
     get_file_record as get_file_record_impl,
     image_cutout as image_cutout_impl,
@@ -29,6 +33,8 @@ from server_skeleton import (
     resolve_scidd as resolve_scidd_impl,
     two_mass_cone_search as two_mass_cone_search_impl,
     two_mass_lookup as two_mass_lookup_impl,
+    wise_allwise_cone_search as wise_allwise_cone_search_impl,
+    wise_allwise_lookup as wise_allwise_lookup_impl,
 )
 
 
@@ -65,15 +71,16 @@ def two_mass_cone_search(
     dec: str,
     radius: str,
     columns: str | None = None,
+    release: str = "allsky",
 ) -> dict:
-    """Cone search the 2MASS All-Sky catalog. Use strings for ra/dec; include the sign for dec (e.g. -23:20:36). If columns is omitted a useful default set (ra,dec,designation,j_m,h_m,k_m,ph_qual) is returned; pass a comma-separated list to request others."""
-    return two_mass_cone_search_impl(ra=ra, dec=dec, radius=radius, columns=columns)
+    """Cone search the 2MASS point source catalog. Use strings for ra/dec; include the sign for dec (e.g. -23:20:36). If columns is omitted a useful default set (ra,dec,designation,j_m,h_m,k_m,ph_qual) is returned; pass a comma-separated list to request others. `release` defaults to allsky, which is the only 2MASS release Trillian indexes."""
+    return two_mass_cone_search_impl(ra=ra, dec=dec, radius=radius, columns=columns, release=release)
 
 
 @mcp.tool()
-def two_mass_lookup(designation: str, columns: str | None = None) -> dict:
-    """Lookup a single 2MASS source by designation."""
-    return two_mass_lookup_impl(designation=designation, columns=columns)
+def two_mass_lookup(designation: str, columns: str | None = None, release: str = "allsky") -> dict:
+    """Lookup a single 2MASS source by designation. `release` defaults to allsky, which is the only 2MASS release Trillian indexes."""
+    return two_mass_lookup_impl(designation=designation, columns=columns, release=release)
 
 
 @mcp.tool()
@@ -208,6 +215,58 @@ def file_metadata(fileid: str) -> dict:
 def get_file_record(dataset: str, release: str, filename: str) -> dict:
     """The file record for one file in a dataset release: filename, retrieval URL, uncompressed size and stored sha256. Supported: galex/gr6, galex/gr7, wise/allsky. The filename is matched as a prefix, so a holding stored as name.fits.gz is found from "name.fits"."""
     return get_file_record_impl(dataset=dataset, release=release, filename=filename)
+
+
+
+# ---------------------------------------------------------------------------
+# Further catalogs
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def gaia_dr2_cone_search(ra: str, dec: str, radius: str, columns: str | None = None) -> dict:
+    """Cone search the Gaia DR2 source catalog. Prefer gaia_edr3_cone_search unless DR2 is specifically wanted: EDR3 has the better astrometry, DR2 the radial velocities. Use strings for ra/dec; include the sign for dec. Default columns: source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag."""
+    return gaia_dr2_cone_search_impl(ra=ra, dec=dec, radius=radius, columns=columns)
+
+
+@mcp.tool()
+def gaia_dr2_lookup(source_id: str, columns: str | None = None) -> dict:
+    """Look up a single Gaia DR2 source by source_id. Note that source_id values are not stable between DR2 and EDR3."""
+    return gaia_dr2_lookup_impl(source_id=source_id, columns=columns)
+
+
+@mcp.tool()
+def wise_allwise_lookup(designation: str, columns: str | None = None) -> dict:
+    """Look up a single WISE AllWISE source by designation, e.g. J234939.38-430146.9. Default columns: designation,ra,dec,w1mpro,w2mpro,w3mpro,w4mpro."""
+    return wise_allwise_lookup_impl(designation=designation, columns=columns)
+
+
+@mcp.tool()
+def wise_allwise_cone_search(
+    ra: str,
+    dec: str,
+    radius: str,
+    columns: str | None = None,
+    limit: int | None = None,
+) -> dict:
+    """Cone search the WISE AllWISE source catalog (mid-infrared, W1-W4). Use strings for ra/dec; include the sign for dec. Default columns: designation,ra,dec,w1mpro,w2mpro,w3mpro,w4mpro."""
+    return wise_allwise_cone_search_impl(ra=ra, dec=dec, radius=radius, columns=columns, limit=limit)
+
+
+@mcp.tool()
+def galex_gasc_lookup(ggoid: str, columns: str | None = None) -> dict:
+    """Look up a single GALEX All-Sky Survey Catalog (GASC, GR6) source by ggoid. Default columns: ggoid,ra,dec,mag_nuv,mag_fuv,e_bv."""
+    return galex_gasc_lookup_impl(ggoid=ggoid, columns=columns)
+
+
+@mcp.tool()
+def galex_gasc_region_query(
+    region: str,
+    catalog: str = "primary",
+    columns: str | None = None,
+    limit: int | None = None,
+) -> dict:
+    """Query the GALEX GR6 GASC (ultraviolet) over a sky region. `region` is a JSON array of 3 to 100 [ra, dec] pairs in degrees. `catalog` is primary or secondary — separate source lists, the secondary rows carrying an extra manflag column."""
+    return galex_gasc_region_query_impl(region=region, catalog=catalog, columns=columns, limit=limit)
 
 
 if __name__ == "__main__":
