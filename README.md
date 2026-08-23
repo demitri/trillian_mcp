@@ -190,8 +190,17 @@ small radii, explicit small limits, no broad filename searches.
 
 **Vendored schemas.** `schemas/` holds copies of the API server's request
 schemas, so validation happens before a request is sent. They are copies, and
-copies drift: when the server's schemas change, these need re-copying. They
-were taken verbatim from the server's `scidd-1.0-alignment` branch.
+copies drift: when the server's schemas change, these need re-copying.
+
+They were taken verbatim from the server's `scidd-1.0-alignment` **working
+tree**, not from a commit — the server's `schema/` directory has ~40
+uncommitted files there, an in-progress draft-07 → 2020-12 migration belonging
+to another effort. The six schemas this repository already carried are byte-
+identical to those same working-tree files, so the newly added ones match
+their neighbours; but a reader should know that none of them corresponds to a
+committed state of the server, and that the deployed API may still be
+validating against the older committed versions. Re-copy once that migration
+lands.
 
 **Two copies of this service exist.** This public repository is an export of
 `trillian_api_server`'s `MCP Service/` directory, and that in-server copy has
