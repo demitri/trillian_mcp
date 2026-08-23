@@ -1335,14 +1335,32 @@ def _require_finite(value: Any) -> None:
             _require_finite(item)
 
 
+class OversizedNumber(ValueError):
+    """A numeric literal is longer than this service will handle."""
+
+
+def _check_literal_length(token: str) -> None:
+    if len(token) > MAX_NUMERIC_LITERAL_LENGTH:
+        raise OversizedNumber(token)
+
+
+def _parse_int_token(token: str) -> int:
+    """json's int hook: bound the literal before int() refuses to convert it."""
+    _check_literal_length(token)
+    return int(token)
+
+
 def _parse_float_token(token: str) -> float:
     """
     json's float hook, which sees the original token.
 
     Checking the parsed value is not enough: 1e-4000 becomes 0.0 and 1e309
     becomes inf, and both would then be compared or sent as something other
-    than what was written.
+    than what was written. A 5000-digit token also rounds to a float that is
+    not the number written, so the same length bound as the simple form
+    applies.
     """
+    _check_literal_length(token)
     number = float(token)
     if not math.isfinite(number):
         raise NonFiniteNumber(token)
@@ -1365,9 +1383,19 @@ def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Opt
         }
     try:
         value = json.loads(text, parse_constant=_reject_constant,
-                           parse_float=_parse_float_token)
+                           parse_float=_parse_float_token, parse_int=_parse_int_token)
         _require_finite(value)
         return value, None
+    except OversizedNumber as exc:
+        return None, {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": field,
+            "message": (
+                f"`{field}` contains a number of {len(exc.args[0])} characters; the limit "
+                f"is {MAX_NUMERIC_LITERAL_LENGTH}. A literal that long does not survive "
+                "conversion as the number written."
+            ),
+        }
     except RecursionError:
         # Deeply nested input, not a bug here: named rather than left to
         # unwind through the MCP layer.
@@ -1994,8 +2022,12 @@ def _twomass_uniqueid_error(uniqueid: str) -> Optional[Dict[str, Any]]:
             problem = f"'{date}' is not an 8-digit yyyymmdd date"
         elif hemisphere not in ("n", "s"):
             problem = f"'{hemisphere}' is not a hemisphere ('n' or 's')"
-        elif not re.fullmatch(r"[0-9]{1,4}", scan):
-            problem = f"'{scan}' is not a scan number (1 to 4 digits)"
+        elif not re.fullmatch(r"[0-9]{1,9}", scan):
+            # The server int()s this and formats it with a MINIMUM width, so a
+            # wide scan number is fine; the bound exists only to keep the
+            # conversion cheap, not to impose an archive rule this client has
+            # no basis for.
+            problem = f"'{scan}' is not a scan number (up to 9 ASCII digits)"
     if problem is None:
         return None
     return {

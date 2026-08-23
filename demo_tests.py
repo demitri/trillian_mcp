@@ -253,6 +253,15 @@ def offline_valid(r: Results) -> None:
             call["params"]["uniqueid"], "19980420.n.55")
 
     with recording() as rec:
+        # The server formats the scan number with a minimum width, so a wide
+        # one is legal; this client must not invent a narrower rule.
+        server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits", dataset="2mass",
+                                        uniqueid="19980420.n.10000")
+        call = rec.call
+    r.equal("filename search: a five-digit scan number is accepted",
+            call["params"]["uniqueid"], "19980420.n.10000")
+
+    with recording() as rec:
         server_skeleton.images_containing_point(ra="83.633d", dec="22.0145d",
                                                 datasets="galex.gr6,wise.allwise", limit=10)
         call = rec.call
@@ -435,6 +444,14 @@ def offline_invalid(r: Results) -> None:
         r.error_is("header search: a huge numeric literal refused before int() raises",
                    server_skeleton.fits_header_search(value="9" * 5000,
                                                       value_operator="greater than"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: an oversized integer inside header_query refused",
+                   server_skeleton.fits_header_search(
+                       header_query='[{"value": ' + "9" * 5000 + ', "value_operator": "greater than"}]'),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: an oversized fractional literal inside header_query refused",
+                   server_skeleton.fits_header_search(
+                       header_query='[{"value": 0.' + "9" * 5000 + ', "value_operator": "greater than"}]'),
                    ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("header search: underflow inside header_query refused too",
                    server_skeleton.fits_header_search(
