@@ -1,67 +1,629 @@
 #!/usr/bin/env python
-"""Lightweight sanity checks for MCP tool handlers (no pytest)."""
+"""
+Sanity checks for the MCP tool handlers (no pytest).
+
+Two suites:
+
+* **Offline** — always run, no network. For every tool, one call with valid
+  arguments (asserting the HTTP request that *would* be sent: method, path,
+  query parameters, body) and one or more with invalid arguments (asserting the
+  structured error). The HTTP layer is swapped for a recorder, so these tests
+  cover exactly the part that is ours: argument parsing, client-side bounds,
+  schema validation and the shape of what goes on the wire.
+
+* **Live** — run only if the server named by TRILLIAN_BASE_URL answers, and
+  skipped with a message otherwise. Deliberately gentle: tiny radii, explicit
+  small limits, no broad filename or prefix searches (the filename-search
+  endpoint materializes its whole result set and has OOM-killed the server).
+
+    python3 demo_tests.py            # offline, plus live if reachable
+    python3 demo_tests.py --offline  # never touch the network
+"""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import pathlib
 import sys
 import warnings
+from typing import Any, Dict, List, Optional
 
-from server_skeleton import (
-    gaia_edr3_cone_search,
-    gaia_edr3_lookup,
-    two_mass_cone_search,
-    two_mass_lookup,
-)
+import requests
+
+import server_skeleton
+from server_skeleton import ToolErrorCode, ToolResult
 
 warnings.filterwarnings("ignore", category=FutureWarning, module=r"jsonschema.*")
 
 
-def _print_result(name: str, result: dict) -> None:
-    print(f"=== {name} ===")
-    print(json.dumps(result, indent=2))
+# ---------------------------------------------------------------------------
+# Tiny test harness
+# ---------------------------------------------------------------------------
+
+class Recorder:
+    """Stands in for server_skeleton._http and records what it was asked to send."""
+
+    def __init__(self, status: int = 200, data: Any = None) -> None:
+        self.status = status
+        self.data = [] if data is None else data
+        self.calls: List[Dict[str, Any]] = []
+
+    def __call__(self, method: str, path: str, **kwargs: Any) -> ToolResult:
+        self.calls.append({"method": method, "path": path, **kwargs})
+        return ToolResult(status=self.status, data=self.data)
+
+    @property
+    def call(self) -> Dict[str, Any]:
+        assert len(self.calls) == 1, f"expected exactly one HTTP call, got {len(self.calls)}"
+        return self.calls[0]
 
 
-def main() -> int:
-    failures = 0
+@contextlib.contextmanager
+def recording(status: int = 200, data: Any = None):
+    recorder = Recorder(status=status, data=data)
+    original = server_skeleton._http
+    server_skeleton._http = recorder
+    try:
+        yield recorder
+    finally:
+        server_skeleton._http = original
 
-    result = two_mass_cone_search(
-        ra="288.477966",
-        dec="-23.343443",
-        radius="9 arcsec",
-        columns="ra,dec,designation",
-    )
-    _print_result("2MASS cone search", result)
-    if result.get("status") != 200 or not isinstance(result.get("data"), list):
-        failures += 1
 
-    result = two_mass_lookup("00390556+0003277", columns="ra,dec")
-    _print_result("2MASS lookup", result)
-    if result.get("status") != 200 or not isinstance(result.get("data"), dict):
-        failures += 1
+class Results:
+    def __init__(self) -> None:
+        self.passed = 0
+        self.failures: List[str] = []
 
-    result = gaia_edr3_cone_search(
-        ra="12h34m22s",
-        dec="-34.56d",
-        radius="70 arcsec",
-        columns="source_id,ra,dec",
-    )
-    _print_result("Gaia EDR3 cone search", result)
-    if result.get("status") != 200:
-        failures += 1
+    def check(self, name: str, condition: bool, detail: str = "") -> None:
+        if condition:
+            self.passed += 1
+        else:
+            self.failures.append(f"{name}: {detail}" if detail else name)
 
-    result = gaia_edr3_lookup("4038848092638268032", columns="ra,dec")
-    _print_result("Gaia EDR3 lookup", result)
-    if result.get("status") != 200:
-        failures += 1
+    def equal(self, name: str, actual: Any, expected: Any) -> None:
+        self.check(name, actual == expected, f"expected {expected!r}, got {actual!r}")
 
-    if failures:
-        print(f"Failures: {failures}")
+    def error_is(self, name: str, result: Dict[str, Any], code: ToolErrorCode) -> None:
+        self.check(
+            name,
+            result.get("error") == code.value,
+            f"expected error {code.value!r}, got {json.dumps(result)[:300]}",
+        )
+
+
+# A registry payload shaped like the real one, for the tools that read it
+# without needing a branch server to be running.
+FAKE_REGISTRY = {
+    "registry": "scidd/astro",
+    "spec": "SciDD 1.0 draft 1",
+    "datasets": {
+        "2mass": {
+            "releases": {"allsky": {"frozen": True}},
+            "file": {"disambiguator": "scan"},
+            "catalogs": {
+                "psc": {
+                    "id_column": "pts_key",
+                    "sort_column": "pts_key",
+                    "releases": ["allsky"],
+                    "columns": {"ra": "float", "dec": "float", "pts_key": "int"},
+                }
+            },
+        },
+        "gaia": {
+            "releases": {"dr2": {"frozen": True}, "edr3": {"frozen": True}},
+            "catalogs": {
+                "source": {
+                    "id_column": "source_id",
+                    "sort_column": "source_id",
+                    "releases": ["dr2", "edr3"],
+                    "columns": {"ra": "float", "dec": "float", "source_id": "int"},
+                    "release_specific_columns": {"edr3": {"pseudocolour": "float"}},
+                }
+            },
+        },
+    },
+}
+
+
+# ---------------------------------------------------------------------------
+# Offline: valid inputs — assert what would go on the wire
+# ---------------------------------------------------------------------------
+
+def offline_valid(r: Results) -> None:
+    with recording() as rec:
+        server_skeleton.two_mass_cone_search(ra="288.477966", dec="-23.343443", radius="9 arcsec")
+        call = rec.call
+    r.equal("2mass cone: path", call["path"], "/astro/data/2mass/allsky/query")
+    r.equal("2mass cone: method", call["method"], "GET")
+    r.equal("2mass cone: radius arcsec", round(call["params"]["radius"], 6), 9.0)
+    r.equal("2mass cone: default columns joined",
+            call["params"]["columns"], server_skeleton.DEFAULT_TWOMASS_COLUMNS)
+    r.check("2mass cone: release not sent as a query param", "release" not in call["params"])
+
+    with recording() as rec:
+        server_skeleton.two_mass_lookup("00390556+0003277", columns="ra,dec")
+        call = rec.call
+    r.equal("2mass lookup: path", call["path"], "/astro/data/2mass/allsky/00390556+0003277/dm/ra,dec")
+
+    with recording() as rec:
+        server_skeleton.gaia_edr3_cone_search(ra="12h34m22s", dec="-34.56d", radius="70 arcsec",
+                                              columns="source_id,ra,dec")
+        call = rec.call
+    r.equal("gaia edr3 cone: path", call["path"],
+            "/astro/data/gaia/edr3/source_catalog/cone-search")
+    r.equal("gaia edr3 cone: columns joined", call["params"]["columns"], "source_id,ra,dec")
+    r.check("gaia edr3 cone: hours converted", abs(call["params"]["ra"] - 188.5916667) < 1e-4,
+            call["params"]["ra"])
+
+    with recording() as rec:
+        server_skeleton.gaia_edr3_lookup("4038848092638268032", columns="ra,dec")
+        call = rec.call
+    r.equal("gaia edr3 lookup: path", call["path"],
+            "/astro/data/gaia/edr3/4038848092638268032/dm/ra,dec")
+
+    with recording() as rec:
+        server_skeleton.gaia_dr2_cone_search(ra="12.34d", dec="-34.56d", radius="30 arcsec")
+        call = rec.call
+    r.equal("gaia dr2 cone: path", call["path"], "/astro/data/gaia/dr2/source_catalog/cone-search")
+    r.equal("gaia dr2 cone: default columns",
+            call["params"]["columns"], server_skeleton.DEFAULT_GAIA_DR2_COLUMNS)
+
+    with recording() as rec:
+        server_skeleton.gaia_dr2_lookup("4038848092638268032")
+        call = rec.call
+    r.check("gaia dr2 lookup: default columns in path",
+            call["path"].startswith("/astro/data/gaia/dr2/4038848092638268032/dm/"), call["path"])
+
+    with recording() as rec:
+        server_skeleton.wise_allwise_lookup("J234939.38-430146.9", columns="ra,dec")
+        call = rec.call
+    r.equal("wise lookup: path", call["path"],
+            "/astro/data/wise/allwisesc/J234939.38-430146.9/dm/ra,dec")
+
+    with recording() as rec:
+        server_skeleton.wise_allwise_cone_search(ra="54.32d", dec="25.25d", radius="20 arcsec",
+                                                 limit=10)
+        call = rec.call
+    r.equal("wise cone: path", call["path"], "/astro/data/wise/allwise/asc/query")
+    r.equal("wise cone: columns", call["params"]["columns"], server_skeleton.DEFAULT_WISE_COLUMNS)
+    r.equal("wise cone: limit", call["params"]["limit"], 10)
+
+    with recording() as rec:
+        server_skeleton.galex_gasc_lookup("2554106137793265665", columns="ra,dec")
+        call = rec.call
+    r.equal("galex lookup: path", call["path"],
+            "/astro/data/galex/gr6/gasc/2554106137793265665/dm/ra,dec")
+
+    with recording() as rec:
+        server_skeleton.galex_gasc_region_query("[[10,10],[10,11],[11,11]]", columns="ra,dec",
+                                                catalog="secondary")
+        call = rec.call
+    r.equal("galex region: path", call["path"],
+            "/astro/data/galex/gr6/gasc/secondary/region-query")
+    r.equal("galex region: region is a JSON string on the wire",
+            call["params"]["region"], "[[10, 10], [10, 11], [11, 11]]")
+
+    with recording() as rec:
+        server_skeleton.file_cone_search(ra="99d", dec="86d", radius="350\"",
+                                         datasets="galex.gr6,wise.allwise")
+        call = rec.call
+    r.equal("file cone: path", call["path"], "/astro/data/file-cone-search")
+    r.equal("file cone: datasets joined, not a repeated parameter",
+            call["params"]["datasets"], "galex.gr6,wise.allwise")
+
+    with recording() as rec:
+        server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits",
+                                        matching="startswith", dataset="2mass.allsky", limit=5)
+        call = rec.call
+    r.equal("filename search: path", call["path"], "/astro/data/filename-search")
+    r.equal("filename search: dotted dataset split (dataset)", call["params"]["dataset"], "2mass")
+    r.equal("filename search: dotted dataset split (release)", call["params"]["release"], "allsky")
+    r.equal("filename search: limit sent", call["params"]["limit"], 5)
+    r.check("filename search: no `path` parameter is ever sent", "path" not in call["params"])
+
+    result = None
+    with recording(data=[{"scidd": "x"}] * 5):
+        result = server_skeleton.filename_search("something.fits", limit=5)
+    r.equal("filename search: reports the applied limit", result["limit_applied"], 5)
+    r.check("filename search: flags a result set that reaches the limit",
+            result.get("truncated") is True, json.dumps(result)[:200])
+
+    with recording() as rec:
+        server_skeleton.images_containing_point(ra="83.633d", dec="22.0145d",
+                                                datasets="galex.gr6,wise.allwise", limit=10)
+        call = rec.call
+    r.equal("images containing point: path", call["path"], "/astro/data/images-containing-point")
+    r.equal("images containing point: datasets joined",
+            call["params"]["datasets"], "galex.gr6,wise.allwise")
+
+    with recording() as rec:
+        server_skeleton.images_in_polygon("[[83.5,22.0],[83.7,22.0],[83.7,22.2]]", limit=25)
+        call = rec.call
+    r.equal("images in polygon: method", call["method"], "POST")
+    r.equal("images in polygon: path", call["path"], "/astro/data/images-in-polygon")
+    r.equal("images in polygon: polygon in the JSON body",
+            call["json"]["polygon"], [[83.5, 22.0], [83.7, 22.0], [83.7, 22.2]])
+    r.equal("images in polygon: limit in the body", call["json"]["limit"], 25)
+
+    with recording() as rec:
+        server_skeleton.fits_header_search(value="SDSS 2.5-M", value_operator="is",
+                                           returned_keywords="EXPTIME,DATE-OBS",
+                                           filename_contains="frame", limit=5)
+        call = rec.call
+    r.equal("fits header search: method", call["method"], "POST")
+    r.equal("fits header search: single text clause", call["json"]["header_query"],
+            [{"value": "SDSS 2.5-M", "value_operator": "is"}])
+    r.equal("fits header search: returned keywords split",
+            call["json"]["returned_keywords"], ["EXPTIME", "DATE-OBS"])
+    r.equal("fits header search: filename_contains becomes a filename_query",
+            call["json"]["filename_query"], {"value": "frame", "comparison": "contains"})
+
+    with recording() as rec:
+        server_skeleton.fits_header_search(value="100", value_operator="greater than")
+        call = rec.call
+    r.equal("fits header search: numeric clause value is a number",
+            call["json"]["header_query"][0]["value"], 100)
+
+    with recording() as rec:
+        server_skeleton.image_cutout(dataset="galex", release="gr6", ra="83.633d",
+                                     dec="22.0145d", boxsize=100, channel="nuv")
+        call = rec.call
+    r.equal("image cutout: path", call["path"], "/astro/data/galex/gr6/cutout")
+    r.equal("image cutout: boxsize", call["params"]["boxsize"], 100)
+    r.equal("image cutout: channel", call["params"]["channel"], "nuv")
+
+    with recording() as rec:
+        server_skeleton.file_metadata("frame-irg-004055-1-0111.jpg")
+        call = rec.call
+    r.equal("file metadata: path", call["path"], "/metadata")
+
+    with recording() as rec:
+        server_skeleton.get_file_record("galex", "gr6", "AIS_0_sg31-nd-int.fits")
+        call = rec.call
+    r.equal("file record: path", call["path"], "/astro/data/galex/gr6/files/AIS_0_sg31-nd-int.fits")
+
+    with recording(data={"scidd": "scidd:/astro/data/gaia/dr2/source/4295806720",
+                         "type": "record", "result": {}}) as rec:
+        result = server_skeleton.resolve_scidd("scidd:/astro/data/gaia/dr2/source/4295806720")
+        call = rec.call
+    r.equal("resolve: path", call["path"], "/resolve")
+    r.equal("resolve: scidd parameter", call["params"]["scidd"],
+            "scidd:/astro/data/gaia/dr2/source/4295806720")
+    r.equal("resolve: success is passed through", result["status"], 200)
+
+    with recording(data={"scidd": "s", "type": "file",
+                         "result": {"urls": ["https://example/x.fits"], "sha256": None,
+                                    "sha256_note": "no sha256 was recorded at ingestion"}}):
+        result = server_skeleton.resolve_scidd("scidd:/astro/data/2mass/allsky/x.fits")
+    r.check("resolve: null sha256 is surfaced as a caveat, not silence",
+            "caveat" in result and "sha256" in result["caveat"], json.dumps(result)[:200])
+
+    server_skeleton._REGISTRY_CACHE.clear()
+    with recording(data=FAKE_REGISTRY):
+        result = server_skeleton.list_datasets()
+    r.equal("list_datasets: summarizes datasets", sorted(result["data"]["datasets"]),
+            ["2mass", "gaia"])
+    r.equal("list_datasets: reports the 2MASS file disambiguator",
+            result["data"]["datasets"]["2mass"]["file_disambiguator"], "scan")
+    r.equal("list_datasets: reports column counts rather than every column",
+            result["data"]["datasets"]["gaia"]["catalogs"]["source"]["column_count"], 3)
+
+    with recording(data=FAKE_REGISTRY) as rec:
+        result = server_skeleton.get_catalog_columns("gaia", "source")
+        r.equal("registry is cached: no second fetch", len(rec.calls), 0)
+    r.check("get_catalog_columns: notes that release-specific columns are omitted",
+            "note" in result["data"], json.dumps(result)[:200])
+    result = server_skeleton.get_catalog_columns("gaia", "source", release="edr3")
+    r.check("get_catalog_columns: release-specific columns included when asked",
+            "pseudocolour" in result["data"]["columns"], list(result["data"]["columns"]))
+    server_skeleton._REGISTRY_CACHE.clear()
+
+
+# ---------------------------------------------------------------------------
+# Offline: invalid inputs — assert the structured error
+# ---------------------------------------------------------------------------
+
+def offline_invalid(r: Results) -> None:
+    with recording() as rec:
+        r.error_is("2mass cone: sexagesimal RA without units is questioned",
+                   server_skeleton.two_mass_cone_search(ra="12:34:22", dec="-23:20:36", radius="9 arcsec"),
+                   ToolErrorCode.AMBIGUOUS_UNITS)
+        r.error_is("2mass cone: oversized radius refused",
+                   server_skeleton.two_mass_cone_search(ra="10d", dec="10d", radius="2 deg"),
+                   ToolErrorCode.RADIUS_TOO_LARGE)
+        r.error_is("2mass cone: unknown column named",
+                   server_skeleton.two_mass_cone_search(ra="10d", dec="10d", radius="9 arcsec",
+                                                        columns="ra,dec,jmag"),
+                   ToolErrorCode.UNKNOWN_COLUMN)
+        r.error_is("2mass cone: unserved release refused",
+                   server_skeleton.two_mass_cone_search(ra="10d", dec="10d", radius="9 arcsec",
+                                                        release="dr9"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("2mass lookup: malformed designation",
+                   server_skeleton.two_mass_lookup("not-a-designation"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("gaia edr3 lookup: non-integer source_id",
+                   server_skeleton.gaia_edr3_lookup("abc"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("gaia edr3 lookup: out-of-range source_id",
+                   server_skeleton.gaia_edr3_lookup("12"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("gaia dr2 cone: unknown column named",
+                   server_skeleton.gaia_dr2_cone_search(ra="10d", dec="10d", radius="10 arcsec",
+                                                        columns="ra,dec,parralax"),
+                   ToolErrorCode.UNKNOWN_COLUMN)
+        r.error_is("gaia dr2 lookup: non-integer source_id",
+                   server_skeleton.gaia_dr2_lookup("abc"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("wise lookup: malformed designation",
+                   server_skeleton.wise_allwise_lookup("J1234"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("wise cone: unknown column named",
+                   server_skeleton.wise_allwise_cone_search(ra="10d", dec="10d", radius="10 arcsec",
+                                                            columns="ra,dec,w1magg"),
+                   ToolErrorCode.UNKNOWN_COLUMN)
+        r.error_is("galex lookup: non-integer ggoid",
+                   server_skeleton.galex_gasc_lookup("not-a-number"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("galex lookup: out-of-range ggoid",
+                   server_skeleton.galex_gasc_lookup("42"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("galex region: unknown catalog",
+                   server_skeleton.galex_gasc_region_query("[[1,1],[1,2],[2,2]]", catalog="tertiary"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("galex region: unparseable region JSON",
+                   server_skeleton.galex_gasc_region_query("not json"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("galex region: fewer than three vertices",
+                   server_skeleton.galex_gasc_region_query("[[1,1],[1,2]]"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("file cone: dec out of range",
+                   server_skeleton.file_cone_search(ra="10d", dec="99d", radius="0.01"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("filename search: too-short filename",
+                   server_skeleton.filename_search("abc"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("filename search: unknown matching mode",
+                   server_skeleton.filename_search("something.fits", matching="fuzzy"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("images containing point: limit above the server's silent clamp refused",
+                   server_skeleton.images_containing_point(ra="10d", dec="10d", limit=9000),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("images containing point: dec out of range",
+                   server_skeleton.images_containing_point(ra="10d", dec="120d"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("images in polygon: fewer than three vertices",
+                   server_skeleton.images_in_polygon("[[1,1],[1,2]]"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("images in polygon: unparseable polygon JSON",
+                   server_skeleton.images_in_polygon("83.5,22.0"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("fits header search: no clause at all",
+                   server_skeleton.fits_header_search(),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("fits header search: value without an operator",
+                   server_skeleton.fits_header_search(value="100"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("fits header search: numeric operator on non-numeric value",
+                   server_skeleton.fits_header_search(value="abc", value_operator="greater than"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("fits header search: keyword clause refused as a server schema defect",
+                   server_skeleton.fits_header_search(keyword="TELESCOP", value="SDSS",
+                                                      value_operator="is"),
+                   ToolErrorCode.SERVER_SCHEMA_DEFECT)
+        r.error_is("fits header search: keyword-only clause refused the same way",
+                   server_skeleton.fits_header_search(keyword="TELESCOP"),
+                   ToolErrorCode.SERVER_SCHEMA_DEFECT)
+        r.error_is("fits header search: keyword inside header_query refused too",
+                   server_skeleton.fits_header_search(
+                       header_query='[{"keyword":"EXPTIME","kw_operator":"is"}]'),
+                   ToolErrorCode.SERVER_SCHEMA_DEFECT)
+        r.error_is("fits header search: both simple and multi-clause forms",
+                   server_skeleton.fits_header_search(keyword="EXPTIME", header_query="[]"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("fits header search: unknown comparison operator",
+                   server_skeleton.fits_header_search(value="x", value_operator="sort of like"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("image cutout: 2MASS reported as unreachable",
+                   server_skeleton.image_cutout("2mass", "allsky", "10d", "10d", 100),
+                   ToolErrorCode.ENDPOINT_UNAVAILABLE)
+        r.error_is("image cutout: unsupported release named",
+                   server_skeleton.image_cutout("galex", "gr9", "10d", "10d", 100),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("image cutout: boxsize above the maximum",
+                   server_skeleton.image_cutout("galex", "gr6", "10d", "10d", 1000),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("file record: unsupported dataset",
+                   server_skeleton.get_file_record("2mass", "allsky", "x.fits"),
+                   ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("resolve: empty identifier",
+                   server_skeleton.resolve_scidd("   "),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("resolve: identifier over 2048 octets",
+                   server_skeleton.resolve_scidd("scidd:/astro/data/" + "a" * 2100),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.check("no HTTP request was made for any rejected input",
+                len(rec.calls) == 0, f"{len(rec.calls)} request(s) escaped: {rec.calls}")
+
+    # Server-side error envelopes.
+    with recording(status=501, data={"error": "not_implemented", "detail": "search is not implemented"}):
+        result = server_skeleton.resolve_scidd("scidd:/astro/data/gaia/dr2/source?ra=0..1")
+    r.error_is("resolve: 501 envelope becomes a resolution error", result, ToolErrorCode.RESOLUTION_FAILED)
+    r.equal("resolve: reason preserved", result["reason"], "not_implemented")
+    r.check("resolve: guidance attached", "capability" in result["message"], result["message"])
+
+    with recording(status=409, data={"error": "ambiguous", "detail": "matches 2 holdings"}):
+        result = server_skeleton.resolve_scidd("scidd:/astro/data/galex/gr6/x.fits")
+    r.equal("resolve: 409 reason preserved", result["reason"], "ambiguous")
+
+    with recording(status=400, data={"error": "some_new_code", "detail": "?"}):
+        result = server_skeleton.resolve_scidd("scidd:/astro/data/gaia/dr2/source/1")
+    r.check("resolve: unrecognized server code is reported as unrecognized",
+            "does not know about" in result["message"], result["message"])
+
+    # A route the server does not have: Falcon's own 404 body, no `error` key.
+    with recording(status=404, data={"title": "404 Not Found"}):
+        result = server_skeleton.resolve_scidd("scidd:/astro/data/gaia/dr2/source/4295806720")
+    r.error_is("resolve: missing route reported as endpoint_unavailable", result,
+               ToolErrorCode.ENDPOINT_UNAVAILABLE)
+    r.equal("resolve: names the branch that has it", result["required_server_branch"],
+            "scidd-1.0-alignment")
+
+    # ...as opposed to the endpoint's own not_found, which must NOT be
+    # mistaken for a missing route.
+    with recording(status=404, data={"error": "not_found", "detail": "no holding matches"}):
+        result = server_skeleton.resolve_scidd("scidd:/astro/data/2mass/allsky/nope.fits")
+    r.error_is("resolve: a genuine not_found stays a resolution error", result,
+               ToolErrorCode.RESOLUTION_FAILED)
+
+    server_skeleton._REGISTRY_CACHE.clear()
+    with recording(status=404, data={"title": "404 Not Found"}):
+        result = server_skeleton.list_datasets()
+    r.error_is("list_datasets: missing /registry reported as endpoint_unavailable", result,
+               ToolErrorCode.ENDPOINT_UNAVAILABLE)
+    server_skeleton._REGISTRY_CACHE.clear()
+
+    # A transport failure must surface as a named error, never as a traceback
+    # and never as an empty result.
+    def explode(method: str, path: str, **kwargs: Any) -> ToolResult:
+        raise server_skeleton.TransportError("http://example/x", ConnectionError("refused"))
+
+    original = server_skeleton._http
+    server_skeleton._http = explode
+    try:
+        result = server_skeleton.two_mass_lookup("00390556+0003277")
+    finally:
+        server_skeleton._http = original
+    r.error_is("transport failure becomes request_failed", result, ToolErrorCode.REQUEST_FAILED)
+
+
+# ---------------------------------------------------------------------------
+# Consistency: the three places a tool has to be listed must agree
+#
+# A tool exists in three places — the @tool-decorated implementation, the
+# @mcp.tool() wrapper in server.py, and the entry in tools.json — and keeping
+# them in step by hand has already gone wrong. This is the gate that decides
+# it mechanically, so adding a tool and forgetting one of the three fails here
+# rather than in a client.
+# ---------------------------------------------------------------------------
+
+def consistency(r: Results) -> None:
+    import asyncio
+    import inspect
+
+    import server  # imports mcp; it is a declared dependency, so a failure here is real
+
+    implementations = {
+        name for name, obj in vars(server_skeleton).items()
+        if inspect.isfunction(obj) and hasattr(obj, "__wrapped__")
+        and not name.startswith("_")
+    }
+    registered = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
+    documented = {entry["name"] for entry in
+                  json.loads(pathlib.Path("tools.json").read_text())["tools"]}
+
+    r.equal("every @tool implementation is registered with the MCP server",
+            sorted(implementations - registered), [])
+    r.equal("every registered MCP tool has an implementation",
+            sorted(registered - implementations), [])
+    r.equal("every registered MCP tool is described in tools.json",
+            sorted(registered - documented), [])
+    r.equal("tools.json describes no tool the server does not register",
+            sorted(documented - registered), [])
+
+    schemas = {entry["name"]: entry["input_schema"]
+               for entry in json.loads(pathlib.Path("tools.json").read_text())["tools"]}
+    for tool in asyncio.run(server.mcp.list_tools()):
+        if tool.name not in schemas:
+            continue  # already reported by the set comparison above
+        declared = set(schemas[tool.name]["properties"])
+        actual = set(tool.inputSchema.get("properties", {}))
+        r.equal(f"tools.json arguments match the tool signature: {tool.name}",
+                sorted(declared ^ actual), [])
+
+
+# ---------------------------------------------------------------------------
+# Live
+# ---------------------------------------------------------------------------
+
+def server_reachable() -> Optional[str]:
+    """Return None if the configured server answers, else why it was skipped."""
+    url = f"{server_skeleton.TRILLIAN_BASE_URL}/registry"
+    try:
+        requests.get(url, timeout=5)
+        return None
+    except requests.RequestException as exc:
+        return f"{server_skeleton.TRILLIAN_BASE_URL} did not answer ({type(exc).__name__})"
+
+
+def live(r: Results) -> None:
+    """
+    Gentle live checks. Small radii and explicit small limits only: the server
+    runs a single worker over production catalogs.
+    """
+    def show(name: str, result: Dict[str, Any]) -> Dict[str, Any]:
+        print(f"=== {name} ===")
+        print(json.dumps(result, indent=2)[:1500])
+        return result
+
+    result = show("2MASS cone search", server_skeleton.two_mass_cone_search(
+        ra="288.477966", dec="-23.343443", radius="9 arcsec", columns="ra,dec,designation"))
+    r.check("live 2mass cone", result.get("status") == 200 and isinstance(result.get("data"), list),
+            json.dumps(result)[:300])
+
+    result = show("2MASS lookup", server_skeleton.two_mass_lookup("00390556+0003277", columns="ra,dec"))
+    r.check("live 2mass lookup", result.get("status") == 200 and isinstance(result.get("data"), dict),
+            json.dumps(result)[:300])
+
+    result = show("Gaia EDR3 cone search", server_skeleton.gaia_edr3_cone_search(
+        ra="12h34m22s", dec="-34.56d", radius="70 arcsec", columns="source_id,ra,dec"))
+    r.check("live gaia edr3 cone", result.get("status") == 200, json.dumps(result)[:300])
+
+    result = show("Gaia EDR3 lookup",
+                  server_skeleton.gaia_edr3_lookup("4038848092638268032", columns="ra,dec"))
+    r.check("live gaia edr3 lookup", result.get("status") == 200, json.dumps(result)[:300])
+
+    # Tier 1: succeeds on a branch server, endpoint_unavailable on production.
+    # Both are correct answers, so both pass; anything else is a failure.
+    result = show("list_datasets", server_skeleton.list_datasets())
+    r.check("live list_datasets (or a clean endpoint_unavailable)",
+            result.get("status") == 200
+            or result.get("error") == ToolErrorCode.ENDPOINT_UNAVAILABLE.value,
+            json.dumps(result)[:300])
+
+
+def main(argv: List[str]) -> int:
+    offline_only = "--offline" in argv
+
+    r = Results()
+    offline_valid(r)
+    offline_invalid(r)
+    consistency(r)
+    print(f"Offline checks: {r.passed} passed, {len(r.failures)} failed")
+    for failure in r.failures:
+        print(f"  FAIL {failure}")
+
+    if offline_only:
+        skip_reason = "--offline requested"
+    else:
+        skip_reason = server_reachable()
+
+    if skip_reason:
+        print(f"Live checks skipped: {skip_reason}")
+    else:
+        before = len(r.failures)
+        live(r)
+        print(f"Live checks: {len(r.failures) - before} failed")
+        for failure in r.failures[before:]:
+            print(f"  FAIL {failure}")
+
+    if r.failures:
+        print(f"\n{len(r.failures)} failure(s).")
         return 1
-
-    print("All demo checks passed.")
+    print("\nAll checks passed.")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

@@ -77,6 +77,9 @@ class ToolErrorCode(str, Enum):
     NON_JSON_RESPONSE = "non_json_response"
     #: a SciDD 1.0 §7.5 resolution error returned by GET /resolve
     RESOLUTION_FAILED = "resolution_failed"
+    #: the server's own request schema rejects a request the endpoint documents
+    #: as legal — the caller did nothing wrong and cannot fix it by retrying
+    SERVER_SCHEMA_DEFECT = "server_schema_defect"
 
 
 class AmbiguousUnitError(ValueError):
@@ -800,6 +803,8 @@ def two_mass_lookup(
     if release_error:
         return release_error
     release = release.lower()
+    if columns is None:
+        columns = DEFAULT_TWOMASS_COLUMNS
     params: Dict[str, Any] = {"release": release, "designation": designation}
 
     column_list = _parse_columns(columns)
@@ -886,6 +891,8 @@ def gaia_edr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str,
             "path": ["source_id"],
         }
 
+    if columns is None:
+        columns = DEFAULT_GAIA_COLUMNS
     request_data: Dict[str, Any] = {"release": "edr3", "source_id": source_id_int}
     column_list = _parse_columns(columns)
     if column_list:
@@ -1190,6 +1197,47 @@ def images_in_polygon(
     return payload
 
 
+def _hdu_keyword_clause_error(clauses: Any) -> Optional[Dict[str, Any]]:
+    """
+    Refuse a header clause that names a `keyword`, with the reason.
+
+    The server's hdu_header_search_request.json cannot accept one. Its clause
+    schema is a `oneOf` over a string-valued and a number-valued form, and
+    inside each of those another `oneOf` over three required-property sets:
+
+    * a keyword-only clause satisfies BOTH outer forms (neither constrains a
+      value that is not there), so the outer `oneOf` matches twice and fails;
+    * a keyword+value clause satisfies ALL THREE inner required-sets, so the
+      inner `oneOf` matches three times and fails.
+
+    Only a value-only clause validates. The server validates requests against
+    this same schema, so a keyword clause is rejected there too — with
+    "'SDSS' is not of type 'number'", which blames the caller for a defect in
+    the schema. Naming it is the only honest answer; the fix belongs upstream.
+    """
+    if not isinstance(clauses, list):
+        return None
+    offending = [clause for clause in clauses
+                 if isinstance(clause, dict) and "keyword" in clause]
+    if not offending:
+        return None
+    return {
+        "error": ToolErrorCode.SERVER_SCHEMA_DEFECT.value,
+        "endpoint": "/astro/data/fits-header-search",
+        "field": "keyword",
+        "message": (
+            "Searching by header keyword is not currently possible: the server's own "
+            "request schema for this endpoint rejects every clause that names a "
+            "`keyword` (its nested `oneOf` branches overlap, so such a clause matches "
+            "more than one branch and fails). This is a defect in the server's schema, "
+            "not a problem with the request, and retrying will not help. What does "
+            "work is a value-only search: give `value` and `value_operator` with no "
+            "`keyword`, which matches the value against the indexed headers. Restrict "
+            "it with `datasets`, `channels` or `filename_contains`."
+        ),
+    }
+
+
 @tool
 def fits_header_search(
     keyword: Optional[str] = None,
@@ -1206,16 +1254,20 @@ def fits_header_search(
     """
     Search the indexed FITS headers (``POST /astro/data/fits-header-search``).
 
-    Simple form: name a `keyword` (and optionally a `value` with a
-    `value_operator`) — e.g. keyword="TELESCOP", value="SDSS 2.5-M",
-    value_operator="is". String comparisons are is/contains/starts with/ends
-    with; numeric comparisons are equals/greater than/less than and make the
-    value a number.
+    Simple form: give a `value` and a `value_operator` — e.g. value="SDSS 2.5-M",
+    value_operator="is". Text comparisons are is/contains/starts with/ends with;
+    numeric comparisons are equals/greater than/less than and make the value a
+    number. Narrow the search with `datasets`, `channels` or `filename_contains`.
 
     Multi-clause form: pass `header_query` as a JSON array of clause objects,
-    e.g. ``[{"keyword":"EXPTIME","kw_operator":"is","value":100,
-    "value_operator":"greater than"}]``. Give either the simple arguments or
-    `header_query`, not both.
+    e.g. ``[{"value":100,"value_operator":"greater than"}]``. Give either the
+    simple arguments or `header_query`, not both.
+
+    Restricting a search to a named `keyword` is accepted as an argument but
+    currently refused with `server_schema_defect`: the server's request schema
+    rejects every keyword-bearing clause (see _hdu_keyword_clause_error). The
+    argument is kept so the refusal explains itself, rather than the parameter
+    silently disappearing from the tool.
     """
     if header_query and keyword:
         return {
@@ -1272,6 +1324,10 @@ def fits_header_search(
                         "`value_operator`, or a full `header_query` JSON array. A header "
                         "search with no clause would scan every indexed header."),
         }
+
+    clause_error = _hdu_keyword_clause_error(clauses)
+    if clause_error:
+        return clause_error
 
     body: Dict[str, Any] = {"header_query": clauses}
     if filename_contains:
@@ -1434,6 +1490,10 @@ def get_file_record(dataset: str, release: str, filename: str) -> Dict[str, Any]
 
 DEFAULT_GAIA_DR2_COLUMNS = "source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag"
 DEFAULT_WISE_COLUMNS = "designation,ra,dec,w1mpro,w2mpro,w3mpro,w4mpro"
+# The AllWISE *designation-lookup* request schema enumerates 297 columns and
+# "designation" is not among them (the query schema's 298 include it). Asking
+# for it back when you supplied it would fail validation for nothing.
+DEFAULT_WISE_LOOKUP_COLUMNS = "ra,dec,w1mpro,w2mpro,w3mpro,w4mpro"
 DEFAULT_GALEX_GASC_COLUMNS = "ggoid,ra,dec,mag_nuv,mag_fuv,e_bv"
 
 # The 2MASS routes are release-parameterized, but every one of them queries
@@ -1524,6 +1584,8 @@ def gaia_dr2_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str, 
             "path": ["source_id"],
         }
 
+    if columns is None:
+        columns = DEFAULT_GAIA_DR2_COLUMNS
     request_data: Dict[str, Any] = {"release": "dr2", "source_id": source_id_int}
     column_list = _parse_columns(columns)
     if column_list:
@@ -1559,7 +1621,7 @@ def wise_allwise_lookup(designation: str, columns: Optional[str] = None) -> Dict
     Designations look like ``J234939.38-430146.9``.
     """
     if columns is None:
-        columns = DEFAULT_WISE_COLUMNS
+        columns = DEFAULT_WISE_LOOKUP_COLUMNS
     request_data: Dict[str, Any] = {"designation": designation}
     column_list = _parse_columns(columns)
     if column_list:

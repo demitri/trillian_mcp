@@ -177,7 +177,7 @@ def fits_header_search(
     channels: str | None = None,
     limit: int | None = None,
 ) -> dict:
-    """Search the indexed FITS headers. Simple form: keyword="TELESCOP", value="SDSS 2.5-M", value_operator="is". Text comparisons are is/contains/starts with/ends with; numeric comparisons are equals/greater than/less than and require a numeric value. Multi-clause form: header_query as a JSON array, e.g. [{"keyword":"EXPTIME","kw_operator":"is","value":100,"value_operator":"greater than"}]. `returned_keywords` is a comma-separated list of header keywords to return."""
+    """Search the indexed FITS headers by value. Simple form: value="SDSS 2.5-M", value_operator="is". Text comparisons are is/contains/starts with/ends with; numeric comparisons are equals/greater than/less than and require a numeric value. Multi-clause form: header_query as a JSON array, e.g. [{"value":100,"value_operator":"greater than"}]. Narrow with datasets, channels or filename_contains; `returned_keywords` is a comma-separated list of header keywords to return. Restricting to a named `keyword` is currently rejected by the server's own request schema and returns an error explaining that."""
     return fits_header_search_impl(
         keyword=keyword,
         keyword_operator=keyword_operator,
