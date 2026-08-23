@@ -1126,7 +1126,7 @@ def two_mass_lookup(
     column_param = _columns_param(column_list)
     path = f"/astro/data/2mass/{release}/{_path_segment('designation', designation)}"
     if column_param:
-        path = f"{path}/dm/{column_param}"
+        path = f"{path}/dm/{_path_segment('columns', column_param, safe=',')}"
 
     result = _request(path, {})
     return _envelope(result, path)
@@ -1212,7 +1212,7 @@ def gaia_edr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str,
     column_param = _columns_param(column_list)
     path = f"/astro/data/gaia/edr3/{source_id_int}"
     if column_param:
-        path = f"{path}/dm/{column_param}"
+        path = f"{path}/dm/{_path_segment('columns', column_param, safe=',')}"
 
     result = _request(path, {})
     return _envelope(result, path)

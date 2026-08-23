@@ -224,6 +224,19 @@ def offline_valid(r: Results) -> None:
     r.equal("gaia edr3 lookup: path", call["path"],
             "/astro/data/gaia/edr3/4038848092638268032/dm/ra,dec")
 
+    # Mirrors of the 2MASS assertion: all four /dm/ sites are structurally the
+    # same, and two of them were left unwrapped when the escaping went in.
+    for name, arguments, expected in [
+        ("wise_allwise_lookup", dict(designation="J234939.38-430146.9", columns="ra,dec"),
+         "/astro/data/wise/allwisesc/J234939.38-430146.9/dm/ra,dec"),
+        ("galex_gasc_lookup", dict(ggoid="2554106137793265665", columns="ra,dec"),
+         "/astro/data/galex/gr6/gasc/2554106137793265665/dm/ra,dec"),
+    ]:
+        with recording() as rec:
+            getattr(server_skeleton, name)(**arguments)
+        r.equal(f"{name}: commas separate columns in the /dm/ path",
+                rec.call["path"], expected)
+
     with recording() as rec:
         server_skeleton.wise_allwise_lookup("J234939.38-430146.9", columns="ra,dec")
         call = rec.call
@@ -1056,6 +1069,22 @@ def consistency(r: Results) -> None:
     }
     # Both directions: an enum added to tools.json without a probe fails, and a
     # probe left behind after its enum is removed fails too.
+    # Structural, not per-site: the escaping went in as a class fix but two of
+    # the four /dm/ sites kept interpolating raw, which no behavioural test
+    # could see (the column enums are alphanumeric, so nothing changes on the
+    # wire). Reading the source is the only way to catch an invariant applied
+    # unevenly.
+    source = pathlib.Path("server_skeleton.py").read_text()
+    unwrapped = [line.strip() for line in source.splitlines()
+                 if "/dm/{" in line and "_path_segment" not in line]
+    r.equal("every /dm/ path segment goes through _path_segment", unwrapped, [])
+    raw_interpolations = [
+        line.strip() for line in source.splitlines()
+        if line.strip().startswith(("path = f\"", "path = f'"))
+        and "{filename}" in line and "_path_segment" not in line
+    ]
+    r.equal("no filename is interpolated into a path unescaped", raw_interpolations, [])
+
     r.equal("every tools.json enum has an enforcement probe",
             sorted(declared_enum_fields - set(enum_probes)), [])
     r.equal("no enforcement probe outlives its tools.json enum",
