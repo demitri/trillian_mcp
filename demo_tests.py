@@ -369,6 +369,21 @@ def offline_valid(r: Results) -> None:
         call = rec.call
     r.equal("file record: path", call["path"], "/astro/data/galex/gr6/files/AIS_0_sg31-nd-int.fits")
 
+    # Escaping must not disturb the paths that work today: "+" is ordinary in a
+    # URL path and 2MASS designations are full of it, and the /dm/ column list
+    # is comma-separated.
+    with recording() as rec:
+        server_skeleton.two_mass_lookup("00390556+0003277", columns="ra,dec")
+        call = rec.call
+    r.equal("2mass lookup: '+' stays literal in the path and commas separate columns",
+            call["path"], "/astro/data/2mass/allsky/00390556+0003277/dm/ra,dec")
+
+    with recording() as rec:
+        server_skeleton.get_file_record("galex", "gr6", "a file with spaces.fits")
+        call = rec.call
+    r.equal("file record: a space is percent-encoded, not passed through",
+            call["path"], "/astro/data/galex/gr6/files/a%20file%20with%20spaces.fits")
+
     with recording(data={"scidd": "scidd:/astro/data/gaia/dr2/source/4295806720",
                          "type": "record", "result": {}}) as rec:
         result = server_skeleton.resolve_scidd("scidd:/astro/data/gaia/dr2/source/4295806720")
@@ -726,6 +741,19 @@ def offline_invalid(r: Results) -> None:
         r.error_is("catalog metadata: a combination with no table is refused before the 501",
                    server_skeleton.catalog_metadata("gaia", "dr9", "source_catalog"),
                    ToolErrorCode.INVALID_ARGUMENT)
+        # A value interpolated into a URL path can change which endpoint is
+        # reached rather than what is asked of it, and neither case produces an
+        # error anywhere: "a/../../etc/passwd" normalizes to a different route,
+        # and everything after "#" is dropped before the request is sent.
+        for bad, why in [("a/../../etc/passwd", "path traversal"),
+                         ("name#frag", "fragment truncation"),
+                         ("who?what", "query truncation")]:
+            r.error_is(f"file record: {why} in a filename is refused",
+                       server_skeleton.get_file_record("wise", "allsky", bad),
+                       ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("2mass lookup: a designation carrying a path separator is refused",
+                   server_skeleton.two_mass_lookup("00390556/0003277"),
+                   ToolErrorCode.VALIDATION_FAILED)
         r.error_is("file record: unsupported dataset",
                    server_skeleton.get_file_record("2mass", "allsky", "x.fits"),
                    ToolErrorCode.VALIDATION_FAILED)

@@ -8,6 +8,7 @@ import functools
 import math
 import re
 from decimal import Decimal, InvalidOperation
+from urllib.parse import quote
 import json
 import os
 from dataclasses import dataclass
@@ -201,6 +202,43 @@ class AmbiguousUnitError(ValueError):
 class ToolResult:
     status: int
     data: Any
+
+
+class UnsafePathValue(ValueError):
+    """A value bound for a URL path segment carries structural URL characters."""
+
+    def __init__(self, field: str, value: str, character: str) -> None:
+        super().__init__(field)
+        self.field = field
+        self.value = value
+        self.character = character
+
+
+# Characters that change which endpoint a request reaches rather than what it
+# asks for. A "/" makes new path segments — "a/../../etc/passwd" normalizes
+# client-side to a different route entirely, with no error anywhere — and "#"
+# or "?" truncate the path, so the server sees a shorter one than was built.
+# None can occur in a filename, designation or column name.
+PATH_STRUCTURAL_CHARACTERS = "/#?"
+
+
+def _path_segment(field: str, value: str, safe: str = "") -> str:
+    """
+    Percent-encode a value going into a URL path.
+
+    Every other free string this service puts in a path is pinned by an
+    anchored pattern or a closed set first; these are not, and interpolating
+    them raw silently misroutes the request instead of failing. Structural
+    characters are refused outright — they cannot be part of a legitimate
+    value, so their presence is a mistake worth naming — and everything else
+    is escaped.
+    """
+    for character in PATH_STRUCTURAL_CHARACTERS:
+        if character in value:
+            raise UnsafePathValue(field, value, character)
+    # "+" is left literal: it is ordinary in a URL path (the space convention
+    # is a query-string rule) and 2MASS designations are full of it.
+    return quote(value, safe=safe + "+")
 
 
 def _load_schema(relative_path: str) -> Dict[str, Any]:
@@ -480,10 +518,11 @@ def tool(func):
     """
     Mark a function as a tool entry point.
 
-    Converts three named exceptions into structured results — a
+    Converts several named exceptions into structured results — a
     :class:`TransportError` (a dead or unreachable server, which should read as
     a named failure rather than an MCP-level traceback), an
-    :class:`AngleParseError` (an uninterpretable coordinate or radius) and an
+    :class:`AngleParseError` (an uninterpretable coordinate or radius), an
+    :class:`UnsafePathValue` (a value that would misroute the request) and an
     :class:`EmptyListArgument` (a restriction argument that contained nothing).
     Every other exception propagates: a bug here must not be laundered into a
     tool result.
@@ -507,6 +546,24 @@ def tool(func):
                     "-23:20:36d, or a radius like '30 arcsec', \"0.01 deg\" or 2'."
                 ),
             }
+        except AmbiguousUnitError as exc:
+            # Raised by _parse_ra/_parse_dec, like AngleParseError, and handled
+            # in the same one place: this block used to be copy-pasted at every
+            # call site that parsed a coordinate, so a seventh would have had
+            # to remember to copy it (or copy it wrong).
+            return refusal(
+                ToolErrorCode.AMBIGUOUS_UNITS, ConstraintSource.CLIENT_POLICY,
+                field=exc.field, value=exc.value, question=exc.question)
+        except UnsafePathValue as exc:
+            return refusal(
+                ToolErrorCode.INVALID_ARGUMENT, ConstraintSource.CLIENT_POLICY,
+                field=exc.field, value=exc.value,
+                message=(
+                    f"`{exc.field}` contains {exc.character!r}, which cannot go into a "
+                    "URL path: it would change which endpoint the request reaches rather "
+                    f"than what it asks for (a '/' makes new path segments, '#' and '?' "
+                    "truncate the path). No legitimate value contains one."
+                ))
         except EmptyListArgument as exc:
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
@@ -987,13 +1044,9 @@ def two_mass_cone_search(
     release = release.lower()
     if columns is None:
         columns = DEFAULT_TWOMASS_COLUMNS
-    try:
-        ra_deg = _parse_ra(ra)
-        dec_deg = _parse_dec(dec)
-        radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
-    except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value,
-                "constraint": ConstraintSource.CLIENT_POLICY.value, "field": exc.field, "value": exc.value, "question": exc.question}
+    ra_deg = _parse_ra(ra)
+    dec_deg = _parse_dec(dec)
+    radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
 
     radius_error = _radius_too_large_error(radius_arcsec)
     if radius_error:
@@ -1071,7 +1124,7 @@ def two_mass_lookup(
         return validation_error
 
     column_param = _columns_param(column_list)
-    path = f"/astro/data/2mass/{release}/{designation}"
+    path = f"/astro/data/2mass/{release}/{_path_segment('designation', designation)}"
     if column_param:
         path = f"{path}/dm/{column_param}"
 
@@ -1083,13 +1136,9 @@ def two_mass_lookup(
 def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] = None) -> Dict[str, Any]:
     if columns is None:
         columns = DEFAULT_GAIA_COLUMNS
-    try:
-        ra_deg = _parse_ra(ra)
-        dec_deg = _parse_dec(dec)
-        radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
-    except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value,
-                "constraint": ConstraintSource.CLIENT_POLICY.value, "field": exc.field, "value": exc.value, "question": exc.question}
+    ra_deg = _parse_ra(ra)
+    dec_deg = _parse_dec(dec)
+    radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
 
     radius_error = _radius_too_large_error(radius_arcsec)
     if radius_error:
@@ -1177,12 +1226,8 @@ def file_cone_search(
     datasets: Optional[str] = None,
     filename_filter: Optional[str] = None,
 ) -> Dict[str, Any]:
-    try:
-        ra_deg = _parse_ra(ra)
-        dec_deg = _parse_dec(dec)
-    except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value,
-                "constraint": ConstraintSource.CLIENT_POLICY.value, "field": exc.field, "value": exc.value, "question": exc.question}
+    ra_deg = _parse_ra(ra)
+    dec_deg = _parse_dec(dec)
 
     radius_value = _radius_for_file_cone_search(radius, default_unit=u.deg)
 
@@ -1601,13 +1646,8 @@ def images_containing_point(
     tests containment in the image footprint — the right question for "which
     exposures cover this star?".
     """
-    try:
-        ra_deg = _parse_ra(ra)
-        dec_deg = _parse_dec(dec)
-    except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value,
-                "constraint": ConstraintSource.CLIENT_POLICY.value, "field": exc.field,
-                "value": exc.value, "question": exc.question}
+    ra_deg = _parse_ra(ra)
+    dec_deg = _parse_dec(dec)
 
     params: Dict[str, Any] = {"ra": ra_deg, "dec": dec_deg}
     dataset_list = _csv_list(datasets, "datasets")
@@ -1954,13 +1994,8 @@ def image_cutout(
     HDUs that contain the position — resolve one with resolve_scidd to get a
     retrieval URL.
     """
-    try:
-        ra_deg = _parse_ra(ra)
-        dec_deg = _parse_dec(dec)
-    except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value,
-                "constraint": ConstraintSource.CLIENT_POLICY.value, "field": exc.field,
-                "value": exc.value, "question": exc.question}
+    ra_deg = _parse_ra(ra)
+    dec_deg = _parse_dec(dec)
 
     if dataset in ("2mass", "twomass"):
         # Neither spelling can work: the request schema enumerates "twomass"
@@ -2052,7 +2087,7 @@ def get_file_record(dataset: str, release: str, filename: str) -> Dict[str, Any]
     if validation_error:
         return validation_error
 
-    path = f"/astro/data/{dataset}/{release}/files/{filename}"
+    path = f"/astro/data/{dataset}/{release}/files/{_path_segment('filename', filename)}"
     result = _request(path, {})
     return _envelope(result, path)
 
@@ -2301,10 +2336,10 @@ def wise_allwise_lookup(designation: str, columns: Optional[str] = None) -> Dict
     if validation_error:
         return validation_error
 
-    path = f"/astro/data/wise/allwisesc/{designation}"
+    path = f"/astro/data/wise/allwisesc/{_path_segment('designation', designation)}"
     column_param = _columns_param(column_list)
     if column_param:
-        path = f"{path}/dm/{column_param}"
+        path = f"{path}/dm/{_path_segment('columns', column_param, safe=',')}"
 
     result = _request(path, {})
     return _envelope(result, path)
@@ -2324,14 +2359,9 @@ def wise_allwise_cone_search(
     """
     if columns is None:
         columns = DEFAULT_WISE_COLUMNS
-    try:
-        ra_deg = _parse_ra(ra)
-        dec_deg = _parse_dec(dec)
-        radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
-    except AmbiguousUnitError as exc:
-        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value,
-                "constraint": ConstraintSource.CLIENT_POLICY.value, "field": exc.field,
-                "value": exc.value, "question": exc.question}
+    ra_deg = _parse_ra(ra)
+    dec_deg = _parse_dec(dec)
+    radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
 
     radius_error = _radius_too_large_error(radius_arcsec)
     if radius_error:
@@ -2408,7 +2438,7 @@ def galex_gasc_lookup(ggoid: str, columns: Optional[str] = None) -> Dict[str, An
     path = f"/astro/data/galex/gr6/gasc/{ggoid_int}"
     column_param = _columns_param(column_list)
     if column_param:
-        path = f"{path}/dm/{column_param}"
+        path = f"{path}/dm/{_path_segment('columns', column_param, safe=',')}"
 
     result = _request(path, {})
     return _envelope(result, path)
