@@ -59,7 +59,42 @@ class Recorder:
     @property
     def call(self) -> Dict[str, Any]:
         assert len(self.calls) == 1, f"expected exactly one HTTP call, got {len(self.calls)}"
-        return self.calls[0]
+        # A missing key means the request was built differently than expected
+        # (a GET where a POST was due, a body sent as form data rather than
+        # json=). That is a finding, so it reads as a failed comparison rather
+        # than a KeyError that stops the whole run.
+        return _Missing(self.calls[0])
+
+
+class _Absent:
+    """
+    Stands in for a key a recorded request does not have.
+
+    Indexing it again yields itself and it equals nothing, so an assertion
+    about `call["json"]["polygon"]` on a request that carried no JSON body
+    reports a failed comparison naming what was actually sent, instead of
+    stopping the run with a KeyError or a TypeError.
+    """
+
+    def __init__(self, description: str) -> None:
+        self.description = description
+
+    def __getitem__(self, key: Any) -> "_Absent":
+        return self
+
+    def __eq__(self, other: Any) -> bool:
+        return False
+
+    def __hash__(self) -> int:
+        return id(self)
+
+    def __repr__(self) -> str:
+        return self.description
+
+
+class _Missing(dict):
+    def __missing__(self, key: str) -> _Absent:
+        return _Absent(f"<no {key!r} in this request; it carried {sorted(self)}>")
 
 
 @contextlib.contextmanager
