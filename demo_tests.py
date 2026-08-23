@@ -432,6 +432,28 @@ def offline_invalid(r: Results) -> None:
                    server_skeleton.filename_search("aJ_asky_980420n_s055", uniqueid="980420n",
                                                    dataset="2mass"),
                    ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: a huge numeric literal refused before int() raises",
+                   server_skeleton.fits_header_search(value="9" * 5000,
+                                                      value_operator="greater than"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: underflow inside header_query refused too",
+                   server_skeleton.fits_header_search(
+                       header_query='[{"value": 1e-4000, "value_operator": "greater than"}]'),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: an exponent Decimal cannot judge is refused, not sent",
+                   server_skeleton.fits_header_search(value="1e-999999999999999999999",
+                                                      value_operator="greater than"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: a non-ASCII digit in a uniqueid refused",
+                   server_skeleton.filename_search("aJ_asky_980420n_s055", dataset="2mass",
+                                                   uniqueid="19980420.n.\u00b2"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("polygon: input nested too deeply is named, not a RecursionError",
+                   server_skeleton.images_in_polygon("[" * 1200 + "]" * 1200),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("polygon: an oversized JSON argument refused",
+                   server_skeleton.images_in_polygon("[" + "[1,1]," * 30000 + "[2,2]]"),
+                   ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("header search: a value that underflows to zero refused",
                    server_skeleton.fits_header_search(value="1e-4000",
                                                       value_operator="greater than"),
@@ -769,6 +791,19 @@ def consistency(r: Results) -> None:
             dict(keyword="TELESCOP", value="x", value_operator="is"),
     }
     off_enum_value = "definitely not a legal value"
+
+    declared_enum_fields = {
+        (name, field)
+        for name, schema in schemas.items()
+        for field, spec in schema.get("properties", {}).items()
+        if "enum" in spec
+    }
+    # Both directions: an enum added to tools.json without a probe fails, and a
+    # probe left behind after its enum is removed fails too.
+    r.equal("every tools.json enum has an enforcement probe",
+            sorted(declared_enum_fields - set(enum_probes)), [])
+    r.equal("no enforcement probe outlives its tools.json enum",
+            sorted(set(enum_probes) - declared_enum_fields), [])
 
     for name, schema in schemas.items():
         for field, spec in schema.get("properties", {}).items():

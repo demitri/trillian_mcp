@@ -1288,14 +1288,31 @@ class NonFiniteNumber(ValueError):
     """A JSON argument contained NaN or an infinity."""
 
 
+# Python refuses to convert integer strings beyond this many digits, and no
+# real header value needs them. Bounded here so the refusal is a named error
+# rather than an uncaught ValueError from int().
+MAX_NUMERIC_LITERAL_LENGTH = 64
+
+# json.loads recurses once per nesting level, so a few thousand brackets is a
+# RecursionError. That is a property of the input, not a bug, and it is
+# reported as one.
+MAX_JSON_ARGUMENT_LENGTH = 100_000
+
+
 def _underflowed_to_zero(text: str, number: float) -> bool:
-    """True if a nonzero decimal literal became 0.0 (e.g. "1e-4000")."""
+    """
+    True if a nonzero decimal literal became 0.0 (e.g. "1e-4000").
+
+    A literal Decimal cannot represent is treated as unrepresentable too:
+    unable to verify is not the same as verified, and the conservative answer
+    is to refuse rather than send a comparison against zero.
+    """
     if number != 0.0:
         return False
     try:
         return Decimal(text) != 0
     except InvalidOperation:
-        return False
+        return True
 
 
 def _reject_constant(token: str) -> Any:
@@ -1318,21 +1335,56 @@ def _require_finite(value: Any) -> None:
             _require_finite(item)
 
 
+def _parse_float_token(token: str) -> float:
+    """
+    json's float hook, which sees the original token.
+
+    Checking the parsed value is not enough: 1e-4000 becomes 0.0 and 1e309
+    becomes inf, and both would then be compared or sent as something other
+    than what was written.
+    """
+    number = float(token)
+    if not math.isfinite(number):
+        raise NonFiniteNumber(token)
+    if _underflowed_to_zero(token, number):
+        raise NonFiniteNumber(f"{token} (too small to represent; it becomes 0.0)")
+    return number
+
+
 def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Optional[Dict[str, Any]]]:
     """Parse a JSON-valued tool argument; returns (value, error) with one None."""
+    if len(text) > MAX_JSON_ARGUMENT_LENGTH:
+        return None, {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": field,
+            "message": (
+                f"`{field}` is {len(text)} characters; the limit is "
+                f"{MAX_JSON_ARGUMENT_LENGTH}. Nothing this service sends needs to be "
+                "that large."
+            ),
+        }
     try:
-        value = json.loads(text, parse_constant=_reject_constant)
-        # 1e309 parses to inf without going through parse_constant.
+        value = json.loads(text, parse_constant=_reject_constant,
+                           parse_float=_parse_float_token)
         _require_finite(value)
         return value, None
+    except RecursionError:
+        # Deeply nested input, not a bug here: named rather than left to
+        # unwind through the MCP layer.
+        return None, {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": field,
+            "message": f"`{field}` is nested too deeply to parse ({expected}).",
+        }
     except NonFiniteNumber as exc:
         return None, {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
             "field": field,
             "value": text[:200],
             "message": (
-                f"`{field}` contains {exc.args[0]}, which is not a finite number. "
-                "JSON has no representation for it and the request could not be sent."
+                f"`{field}` contains {exc.args[0]}, which cannot be sent as written — "
+                "it is not a finite number JSON can represent, so the request would "
+                "not mean what it says."
             ),
         }
     except (ValueError, TypeError) as exc:
@@ -1691,7 +1743,17 @@ def fits_header_search(
                 # (not valid JSON) and requests then refuses to send, surfacing
                 # as a misleading transport failure.
                 stripped = value.strip()
-                if re.fullmatch(r"[+-]?\d+", stripped):
+                if len(stripped) > MAX_NUMERIC_LITERAL_LENGTH:
+                    return {
+                        "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                        "field": "value",
+                        "value": value[:100],
+                        "message": (
+                            f"A numeric value may be at most {MAX_NUMERIC_LITERAL_LENGTH} "
+                            f"characters; this one is {len(stripped)}."
+                        ),
+                    }
+                if re.fullmatch(r"[+-]?[0-9]+", stripped):
                     clause["value"] = int(stripped)
                 else:
                     number = float(stripped)
@@ -1926,12 +1988,14 @@ def _twomass_uniqueid_error(uniqueid: str) -> Optional[Dict[str, Any]]:
         problem = "it is not three dot-separated parts"
     else:
         date, hemisphere, scan = parts
-        if not (len(date) == 8 and date.isdigit()):
+        # ASCII digits only: str.isdigit() is true for characters like "²",
+        # which the server's int() then rejects with a 500.
+        if not re.fullmatch(r"[0-9]{8}", date):
             problem = f"'{date}' is not an 8-digit yyyymmdd date"
         elif hemisphere not in ("n", "s"):
             problem = f"'{hemisphere}' is not a hemisphere ('n' or 's')"
-        elif not scan.isdigit():
-            problem = f"'{scan}' is not a scan number"
+        elif not re.fullmatch(r"[0-9]{1,4}", scan):
+            problem = f"'{scan}' is not a scan number (1 to 4 digits)"
     if problem is None:
         return None
     return {
