@@ -7,6 +7,7 @@ import difflib
 import functools
 import math
 import re
+from decimal import Decimal, InvalidOperation
 import json
 import os
 from dataclasses import dataclass
@@ -73,6 +74,18 @@ DEFAULT_FILENAME_SEARCH_LIMIT = 1000
 # endpoint as a standing availability risk until it limits its own query.
 UNBOUNDED_MATCHING_MODES = frozenset({"contains", "endswith"})
 MIN_PREFIX_LENGTH = 16
+
+# The endpoint interpolates the filename straight into a SQL LIKE pattern
+# without escaping it, so `%` is a match-anything wildcard and `_` matches any
+# single character. A prefix of sixteen `%` is sixteen characters long and
+# matches the entire archive, so the length rule has to count what the pattern
+# actually pins down. `_` occurs in real filenames constantly and is only
+# counted out of the length; `%` has no legitimate use here and is refused.
+LIKE_WILDCARDS = "%_"
+
+# The endpoint strips a transport-compression extension before matching, so
+# "aJ_asky_980420n.gz" is really a 15-character prefix.
+COMPRESSION_EXTENSIONS = (".zip", ".bz2", ".gz")
 
 
 class ToolErrorCode(str, Enum):
@@ -1275,6 +1288,16 @@ class NonFiniteNumber(ValueError):
     """A JSON argument contained NaN or an infinity."""
 
 
+def _underflowed_to_zero(text: str, number: float) -> bool:
+    """True if a nonzero decimal literal became 0.0 (e.g. "1e-4000")."""
+    if number != 0.0:
+        return False
+    try:
+        return Decimal(text) != 0
+    except InvalidOperation:
+        return False
+
+
 def _reject_constant(token: str) -> Any:
     # Python's json module accepts the non-standard literals NaN, Infinity and
     # -Infinity. They would pass every JSON-schema bound (all comparisons with
@@ -1672,6 +1695,17 @@ def fits_header_search(
                     clause["value"] = int(stripped)
                 else:
                     number = float(stripped)
+                    if _underflowed_to_zero(stripped, number):
+                        return {
+                            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                            "field": "value",
+                            "value": value,
+                            "message": (
+                                f"{value!r} is too small to represent and becomes 0.0, "
+                                "which would compare against zero instead of the value "
+                                "given."
+                            ),
+                        }
                     if not math.isfinite(number):
                         return {
                             "error": ToolErrorCode.INVALID_ARGUMENT.value,
@@ -1868,6 +1902,50 @@ TWOMASS_RELEASES = ("allsky",)
 GALEX_ASC_CATALOGS = ("primary", "secondary")
 
 
+def _effective_filename_prefix(filename: str) -> str:
+    """The prefix the endpoint will actually match on, after it strips a
+    compression extension (filename_search.py does this before building the
+    LIKE clause)."""
+    for extension in COMPRESSION_EXTENSIONS:
+        if filename.endswith(extension):
+            return filename[: -len(extension)]
+    return filename
+
+
+def _twomass_uniqueid_error(uniqueid: str) -> Optional[Dict[str, Any]]:
+    """
+    Check a 2MASS uniqueid against the format the server parses.
+
+    `TwoMASSDataset.filenameUniqueIDtoRelativePath` does an unguarded
+    `uniqueid.split(".")` into three names and an `int()` on the last, so a
+    malformed value is a 500 rather than an answer.
+    """
+    parts = uniqueid.split(".")
+    problem = None
+    if len(parts) != 3:
+        problem = "it is not three dot-separated parts"
+    else:
+        date, hemisphere, scan = parts
+        if not (len(date) == 8 and date.isdigit()):
+            problem = f"'{date}' is not an 8-digit yyyymmdd date"
+        elif hemisphere not in ("n", "s"):
+            problem = f"'{hemisphere}' is not a hemisphere ('n' or 's')"
+        elif not scan.isdigit():
+            problem = f"'{scan}' is not a scan number"
+    if problem is None:
+        return None
+    return {
+        "error": ToolErrorCode.INVALID_ARGUMENT.value,
+        "field": "uniqueid",
+        "value": uniqueid,
+        "message": (
+            f"A 2MASS uniqueid is yyyymmdd.hemisphere.scan, e.g. '19980420.n.55'; "
+            f"{uniqueid!r} is not ({problem}). The endpoint does not check this and "
+            "would fail with a server error."
+        ),
+    }
+
+
 def _filename_search_admission_error(
     filename: str, matching: Optional[str], dataset: Optional[str], uniqueid: Optional[str],
 ) -> Optional[Dict[str, Any]]:
@@ -1893,9 +1971,22 @@ def _filename_search_admission_error(
                 "before any limit is applied — even restricted to one dataset that is "
                 "millions of rows, and it has taken the server down before. No "
                 "client-side limit fixes this; the endpoint needs a LIMIT in its own "
-                "query. Use matching='startswith' with a prefix of at least "
-                f"{MIN_PREFIX_LENGTH} characters and a `dataset`, or give the complete "
-                "filename."
+                "query. Use matching='startswith' (or omit `matching`, which means the "
+                f"same) with a `dataset` and at least {MIN_PREFIX_LENGTH} characters of "
+                "the filename."
+            ),
+        }
+
+    wildcard_free = _effective_filename_prefix(filename)
+    if "%" in wildcard_free:
+        return {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": "filename",
+            "value": filename,
+            "message": (
+                "`filename` may not contain '%'. The endpoint puts it straight into a "
+                "SQL LIKE pattern without escaping, so it is a match-anything wildcard: "
+                "a filename of nothing but '%' would match the whole archive."
             ),
         }
 
@@ -1920,8 +2011,17 @@ def _filename_search_admission_error(
                             f"'{dataset}'. For other datasets, identify the file by its "
                             "full filename."),
             }
+        uniqueid_error = _twomass_uniqueid_error(uniqueid)
+        if uniqueid_error:
+            return uniqueid_error
         return None
-    if dataset and len(filename) >= MIN_PREFIX_LENGTH:
+
+    # Measured on what the endpoint matches on: the compression extension it
+    # strips does not count, and `_` matches any character so it pins nothing
+    # down.
+    literal_length = len(wildcard_free) - sum(
+        wildcard_free.count(character) for character in LIKE_WILDCARDS)
+    if dataset and literal_length >= MIN_PREFIX_LENGTH:
         return None
 
     return {
@@ -1933,9 +2033,11 @@ def _filename_search_admission_error(
             + " — is too broad for an endpoint that loads every matching row into "
             "memory before any limit is applied; it has taken the server down before. "
             f"Give a `dataset` (e.g. '2mass.allsky') together with at least "
-            f"{MIN_PREFIX_LENGTH} characters of the filename — the endpoint matches on "
-            "a prefix whether or not `matching` is given — or a `dataset` and a "
-            "2MASS `uniqueid`."
+            f"{MIN_PREFIX_LENGTH} characters of the filename that are not '_' and are "
+            "not a compression extension — the endpoint matches on a prefix whether or "
+            "not `matching` is given, strips .gz/.bz2/.zip first, and treats '_' as "
+            "matching any character. A `dataset` plus a 2MASS `uniqueid` "
+            "(yyyymmdd.hemisphere.scan) is also accepted."
         ),
     }
 

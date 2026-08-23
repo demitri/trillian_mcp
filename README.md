@@ -113,6 +113,27 @@ export TRILLIAN_BASE_URL=http://localhost:8001
 
 Everything else works against the public API as-is.
 
+### Telling "unreachable" from "not implemented"
+
+Three outcomes are distinguished, because they call for different responses:
+
+| Result | Means | What to do |
+|---|---|---|
+| `request_failed` | No HTTP response at all — DNS, TLS, timeout, refused. Names the URL and the underlying exception. | The server is down or unreachable. Nothing about the request is wrong. |
+| `endpoint_unavailable` | The server answered, but has no such route. | This build lacks the endpoint; for `/resolve` and `/registry`, point `TRILLIAN_BASE_URL` at the branch server. |
+| `non_json_response` | Something answered, but not with JSON. | Likely a proxy or error page in front of the API; the body is returned verbatim. |
+
+A server being down therefore never reads as "this endpoint does not exist",
+and vice versa.
+
+> **Live verification pending (2026-08-23).** `api.trillianverse.org` was
+> unreachable — connection timeouts — while this work was written, following
+> overnight maintenance. The live test suite skipped itself as designed and
+> every claim here rests on the offline suite, which covers argument handling,
+> client-side bounds, schema validation and the exact request each tool would
+> send. The tools' behaviour against a live server has not been re-confirmed;
+> run `python3 demo_tests.py` once the API is back.
+
 ## Known server-side limitations
 
 These are defects in the API server, not in this service. Each is reported by

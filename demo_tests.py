@@ -246,6 +246,13 @@ def offline_valid(r: Results) -> None:
             result.get("truncated") is True, json.dumps(result)[:200])
 
     with recording() as rec:
+        server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits", dataset="2mass",
+                                        uniqueid="19980420.n.55")
+        call = rec.call
+    r.equal("filename search: a well-formed 2MASS uniqueid is sent",
+            call["params"]["uniqueid"], "19980420.n.55")
+
+    with recording() as rec:
         server_skeleton.images_containing_point(ra="83.633d", dec="22.0145d",
                                                 datasets="galex.gr6,wise.allwise", limit=10)
         call = rec.call
@@ -412,6 +419,23 @@ def offline_invalid(r: Results) -> None:
         r.error_is("filename search: too-short filename",
                    server_skeleton.filename_search("abc"),
                    ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("filename search: a filename of LIKE wildcards refused",
+                   server_skeleton.filename_search("%" * 16, dataset="2mass"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: underscores do not count toward the prefix length",
+                   server_skeleton.filename_search("_" * 16, dataset="2mass"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: a compression extension does not count either",
+                   server_skeleton.filename_search("aJ_asky_980420n.gz", dataset="2mass"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: malformed 2MASS uniqueid refused (endpoint would 500)",
+                   server_skeleton.filename_search("aJ_asky_980420n_s055", uniqueid="980420n",
+                                                   dataset="2mass"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: a value that underflows to zero refused",
+                   server_skeleton.fits_header_search(value="1e-4000",
+                                                      value_operator="greater than"),
+                   ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("filename search: matching='contains' not offered at all",
                    server_skeleton.filename_search("sg31", matching="contains"),
                    ToolErrorCode.INVALID_ARGUMENT)
@@ -434,11 +458,12 @@ def offline_invalid(r: Results) -> None:
                    server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits"),
                    ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("filename search: uniqueid without a dataset refused (endpoint would 500)",
-                   server_skeleton.filename_search("aJ_asky_980420n_s055", uniqueid="980420n"),
+                   server_skeleton.filename_search("aJ_asky_980420n_s055",
+                                                   uniqueid="19980420.n.55"),
                    ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("filename search: uniqueid on a non-2MASS dataset refused",
-                   server_skeleton.filename_search("AIS_0_sg31-nd-int.fits", uniqueid="980420n",
-                                                   dataset="galex"),
+                   server_skeleton.filename_search("AIS_0_sg31-nd-int.fits",
+                                                   uniqueid="19980420.n.55", dataset="galex"),
                    ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("header search: NaN inside header_query refused",
                    server_skeleton.fits_header_search(
@@ -728,32 +753,55 @@ def consistency(r: Results) -> None:
     # it to an enum. Rather than compare the two schemas — which differ
     # legitimately in descriptions and defaults — check the invariant that
     # actually matters: an off-enum value must be refused by the implementation.
-    off_enum_probes = [
-        ("filename_search", dict(filename="aJ_asky_980420n_s055", dataset="2mass.allsky",
-                                 matching="contains"), "matching"),
-        ("galex_gasc_region_query", dict(region="[[1,1],[1,2],[2,2]]", catalog="tertiary"),
-         "catalog"),
-        ("fits_header_search", dict(value="x", value_operator="sort of like"), "value_operator"),
-        # keyword_operator's enum is moot while keyword clauses are refused
-        # outright, but the probe keeps that true rather than assumed.
-        ("fits_header_search", dict(keyword="TELESCOP", keyword_operator="sort of like",
-                                    value="x", value_operator="is"), "keyword_operator"),
-    ]
-    probed = set()
-    for name, arguments, field in off_enum_probes:
-        probed.add((name, field))
-        with recording() as rec:
-            result = getattr(server_skeleton, name)(**arguments)
-        r.check(f"{name}: an off-enum `{field}` is refused, not passed through",
-                "error" in result and not rec.calls,
-                f"{json.dumps(result)[:200]} / {len(rec.calls)} request(s)")
+    #
+    # Each probe is a baseline call plus the field to vary. The probe value is
+    # asserted to be OUTSIDE the declared enum, so widening tools.json without
+    # widening the implementation fails here instead of passing quietly; every
+    # declared value is then checked to be accepted, so narrowing the
+    # implementation without narrowing tools.json fails too.
+    enum_probes = {
+        ("filename_search", "matching"):
+            dict(filename="aJ_asky_980420n_s055_0001.fits", dataset="2mass.allsky"),
+        ("galex_gasc_region_query", "catalog"):
+            dict(region="[[1,1],[1,2],[2,2]]"),
+        ("fits_header_search", "value_operator"): dict(value="1"),
+        ("fits_header_search", "keyword_operator"):
+            dict(keyword="TELESCOP", value="x", value_operator="is"),
+    }
+    off_enum_value = "definitely not a legal value"
 
     for name, schema in schemas.items():
         for field, spec in schema.get("properties", {}).items():
-            if "enum" in spec:
-                r.check(f"tools.json enum on {name}.{field} has an enforcement probe",
-                        (name, field) in probed,
-                        "add one to off_enum_probes so the enum cannot become decorative")
+            if "enum" not in spec:
+                continue
+            baseline = enum_probes.get((name, field))
+            r.check(f"tools.json enum on {name}.{field} has an enforcement probe",
+                    baseline is not None,
+                    "add one to enum_probes so the enum cannot become decorative")
+            if baseline is None:
+                continue
+            r.check(f"{name}.{field}: the probe value is outside the declared enum",
+                    off_enum_value not in spec["enum"], spec["enum"])
+            with recording() as rec:
+                result = getattr(server_skeleton, name)(**baseline, **{field: off_enum_value})
+            r.check(f"{name}: an off-enum `{field}` is refused, not passed through",
+                    "error" in result and not rec.calls,
+                    f"{json.dumps(result)[:200]} / {len(rec.calls)} request(s)")
+            for allowed in spec["enum"]:
+                with recording() as rec:
+                    result = getattr(server_skeleton, name)(**baseline, **{field: allowed})
+                # keyword_operator is a special case: keyword clauses are
+                # refused wholesale by the server's schema defect, so no
+                # value of it can reach a request. Assert the reason, so the
+                # exemption cannot silently spread.
+                if (name, field) == ("fits_header_search", "keyword_operator"):
+                    r.equal(f"{name}.{field}={allowed!r} is refused only for the "
+                            "keyword-clause defect",
+                            result.get("error"), ToolErrorCode.SERVER_SCHEMA_DEFECT.value)
+                else:
+                    r.check(f"{name}: declared `{field}` value {allowed!r} is accepted",
+                            "error" not in result,
+                            json.dumps(result)[:200])
 
 
 # ---------------------------------------------------------------------------
