@@ -99,7 +99,7 @@ def main() -> None:
 
     header_cmd = subparsers.add_parser("fits-header-search")
     header_cmd.add_argument("--keyword")
-    header_cmd.add_argument("--keyword-operator", default="is")
+    header_cmd.add_argument("--keyword-operator")
     header_cmd.add_argument("--value")
     header_cmd.add_argument("--value-operator")
     header_cmd.add_argument("--header-query", help="JSON array of clause objects")

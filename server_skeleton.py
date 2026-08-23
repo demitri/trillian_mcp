@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import difflib
 import functools
+import math
 import re
 import json
 import os
@@ -53,10 +54,18 @@ DEFAULT_GAIA_COLUMNS = "source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag"
 # refused outright (see _filename_search_selectivity_error).
 DEFAULT_FILENAME_SEARCH_LIMIT = 1000
 
-# A `contains`/`endswith` search cannot use an index and scans the whole file
-# table (tens of millions of rows). One is only allowed when it is narrowed by
-# dataset, or when the fragment is long enough to be plausibly selective.
-UNANCHORED_FILENAME_MIN_LENGTH = 12
+# There is no client-side rule that reliably bounds this endpoint's result set
+# — only a server-side SQL LIMIT can do that, and the endpoint deliberately has
+# none. What follows is a mitigation, not a guarantee: it refuses the shapes
+# that are certain to be enormous, and says as much when it does.
+#
+# An index bounds how fast the rows are found, not how many are loaded, so
+# `startswith` is no safer than `contains` for a common prefix. The rule is
+# therefore about how much of the archive the pattern can name, not about
+# index usage: every search must be narrowed by dataset or uniqueid, unless
+# the filename given is long enough to be a whole filename rather than a
+# fragment of one.
+WHOLE_FILENAME_MIN_LENGTH = 20
 
 
 class ToolErrorCode(str, Enum):
@@ -158,11 +167,18 @@ def _parse_columns(columns: Optional[str]) -> Optional[list[str]]:
     through to None would drop the projection entirely, which is the SELECT *
     path the strict response schemas reject with a 500.
     """
-    if columns is None or columns == "":
+    if columns is None:
         return None
     items = [item.strip() for item in columns.split(",") if item.strip()]
     if not items:
-        raise EmptyListArgument("columns", columns)
+        # "" and " , " alike: the caller's default set is applied only when the
+        # argument is absent, so an empty one would drop the projection and
+        # re-enter the SELECT * path.
+        raise EmptyListArgument(
+            "columns", columns,
+            "Omit `columns` entirely to get this catalog's default set. An empty list "
+            "drops the projection, and the API then runs SELECT *, which its strict "
+            "response schemas reject with a 500.")
     return items
 
 
@@ -197,9 +213,22 @@ def _unit_tokens(text: str) -> set:
     return set(_LETTER_RUN.findall(text.lower()))
 
 
+def _finite(field: str, raw: Any, value: float) -> float:
+    """
+    Reject a non-finite angle.
+
+    float("nan") and float("inf") parse, and Astropy carries them through. A
+    NaN then passes every JSON-schema bound (all comparisons with NaN are
+    false) and reaches the server as `radius=nan`. Refuse it here.
+    """
+    if not math.isfinite(value):
+        raise AngleParseError(field, str(raw), ValueError(f"{value} is not a finite angle"))
+    return value
+
+
 def _parse_ra(value: str | float | int) -> float:
     if isinstance(value, (int, float)):
-        return float(value)
+        return _finite("ra", value, float(value))
 
     raw = _normalize_angle_string(str(value))
     tokens = _unit_tokens(raw)
@@ -212,14 +241,14 @@ def _parse_ra(value: str | float | int) -> float:
         raise AmbiguousUnitError("ra", raw, "Is RA in hours or degrees?")
 
     if in_hours:
-        return float(_angle("ra", raw, unit=u.hourangle).degree)
+        return _finite("ra", raw, float(_angle("ra", raw, unit=u.hourangle).degree))
 
-    return float(_angle("ra", raw, unit=u.deg).degree)
+    return _finite("ra", raw, float(_angle("ra", raw, unit=u.deg).degree))
 
 
 def _parse_dec(value: str | float | int) -> float:
     if isinstance(value, (int, float)):
-        return float(value)
+        return _finite("dec", value, float(value))
 
     raw = _normalize_angle_string(str(value))
 
@@ -227,39 +256,39 @@ def _parse_dec(value: str | float | int) -> float:
         raise AmbiguousUnitError("dec", raw, "Declination must be in degrees, not hours.")
 
     # Declination is always degrees, whether or not the caller said so.
-    return float(_angle("dec", raw, unit=u.deg).degree)
+    return _finite("dec", raw, float(_angle("dec", raw, unit=u.deg).degree))
 
 
 def _radius_to_arcsec(value: str | float | int, default_unit: u.Unit) -> float:
     if isinstance(value, (int, float)):
-        return float(_angle("radius", value, unit=default_unit).arcsec)
+        return _finite("radius", value, float(_angle("radius", value, unit=default_unit).arcsec))
 
     raw = _normalize_angle_string(str(value))
     if _is_number_string(raw):
-        return float(_angle("radius", float(raw), unit=default_unit).arcsec)
+        return _finite("radius", raw, float(_angle("radius", float(raw), unit=default_unit).arcsec))
 
-    return float(_angle("radius", raw).arcsec)
+    return _finite("radius", raw, float(_angle("radius", raw).arcsec))
 
 
 def _radius_for_file_cone_search(value: str | float | int, default_unit: u.Unit) -> float | str:
     if isinstance(value, (int, float)):
-        return float(_angle("radius", value, unit=default_unit).degree)
+        return _finite("radius", value, float(_angle("radius", value, unit=default_unit).degree))
 
     raw = _normalize_angle_string(str(value))
     tokens = _unit_tokens(raw)
 
     if "arcmin" in tokens or "arcmins" in tokens or "'" in raw:
-        arcmin = _angle("radius", raw).arcmin
+        arcmin = _finite("radius", raw, float(_angle("radius", raw).arcmin))
         return f"{_format_unit_value(arcmin)}'"
 
     if "arcsec" in tokens or "arcsecs" in tokens or '"' in raw:
-        arcsec = _angle("radius", raw).arcsec
+        arcsec = _finite("radius", raw, float(_angle("radius", raw).arcsec))
         return f"{_format_unit_value(arcsec)}\""
 
     if _is_number_string(raw):
-        return float(_angle("radius", float(raw), unit=default_unit).degree)
+        return _finite("radius", raw, float(_angle("radius", float(raw), unit=default_unit).degree))
 
-    return float(_angle("radius", raw).degree)
+    return _finite("radius", raw, float(_angle("radius", raw).degree))
 
 
 def _validate(schema_relative_path: str, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -412,12 +441,7 @@ def tool(func):
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
                 "field": exc.field,
                 "value": exc.value,
-                "message": (
-                    f"`{exc.field}` was given as {exc.value!r}, which names nothing. "
-                    "It is a restriction, so running the search without it would return "
-                    "more than was asked for; give a comma-separated list, or omit the "
-                    "argument to search everything deliberately."
-                ),
+                "message": f"`{exc.field}` was given as {exc.value!r}, which names nothing. {exc.reason}",
             }
 
     return wrapper
@@ -1149,10 +1173,6 @@ def filename_search(
                 ),
             }
 
-    selectivity_error = _filename_search_selectivity_error(filename, matching, dataset, uniqueid)
-    if selectivity_error:
-        return selectivity_error
-
     params: Dict[str, Any] = {"filename": filename}
 
     if matching:
@@ -1186,6 +1206,12 @@ def filename_search(
     validation_error = _validate("files/filename_search_request.json", params)
     if validation_error:
         return validation_error
+
+    # After schema validation, so that a malformed argument gets the precise
+    # answer rather than the broad-search refusal.
+    admission_error = _filename_search_admission_error(filename, matching, dataset, uniqueid)
+    if admission_error:
+        return admission_error
 
     result = _request("/astro/data/filename-search", params)
     payload = _envelope(result, "/astro/data/filename-search", limit_applied=applied_limit)
@@ -1245,10 +1271,15 @@ def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Opt
 class EmptyListArgument(ValueError):
     """A comma-separated argument was given but contained no usable items."""
 
-    def __init__(self, field: str, value: str) -> None:
+    def __init__(self, field: str, value: str, reason: Optional[str] = None) -> None:
         super().__init__(field)
         self.field = field
         self.value = value
+        self.reason = reason or (
+            "It is a restriction, so running the search without it would return more "
+            "than was asked for; give a comma-separated list, or omit the argument to "
+            "search everything deliberately."
+        )
 
 
 def _vertices_error(field: str, vertices: Any) -> Optional[Dict[str, Any]]:
@@ -1478,7 +1509,7 @@ def _hdu_keyword_clause_error(clauses: Any) -> Optional[Dict[str, Any]]:
 @tool
 def fits_header_search(
     keyword: Optional[str] = None,
-    keyword_operator: str = "is",
+    keyword_operator: Optional[str] = None,
     value: Optional[str] = None,
     value_operator: Optional[str] = None,
     header_query: Optional[str] = None,
@@ -1506,7 +1537,21 @@ def fits_header_search(
     argument is kept so the refusal explains itself, rather than the parameter
     silently disappearing from the tool.
     """
-    simple_form = {"keyword": keyword, "value": value, "value_operator": value_operator}
+    for field, given in (("keyword", keyword), ("keyword_operator", keyword_operator),
+                         ("value", value), ("value_operator", value_operator)):
+        if given is not None and not given.strip():
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": field,
+                "value": given,
+                "message": (
+                    f"`{field}` was given as {given!r}, which names nothing. Omit it, or "
+                    "give a value — an empty one would quietly widen the search."
+                ),
+            }
+
+    simple_form = {"keyword": keyword, "keyword_operator": keyword_operator,
+                   "value": value, "value_operator": value_operator}
     supplied_simple = sorted(name for name, given in simple_form.items() if given is not None)
     if header_query and supplied_simple:
         # Previously only `keyword` was checked, so header_query plus a `value`
@@ -1532,7 +1577,13 @@ def fits_header_search(
         clause: Dict[str, Any] = {}
         if keyword:
             clause["keyword"] = keyword
-            clause["kw_operator"] = keyword_operator
+            clause["kw_operator"] = keyword_operator or "is"
+        elif keyword_operator:
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": "keyword_operator",
+                "message": "`keyword_operator` says how to match a `keyword`, but no keyword was given.",
+            }
         if value is not None:
             if value_operator is None:
                 return {
@@ -1742,34 +1793,39 @@ TWOMASS_RELEASES = ("allsky",)
 GALEX_ASC_CATALOGS = ("primary", "secondary")
 
 
-def _filename_search_selectivity_error(
+def _filename_search_admission_error(
     filename: str, matching: Optional[str], dataset: Optional[str], uniqueid: Optional[str],
 ) -> Optional[Dict[str, Any]]:
     """
-    Refuse a filename search that would scan the whole file table.
+    Refuse a filename search whose result set is certain to be enormous.
 
     `limit` cannot prevent this: the endpoint materializes every matching row
-    before slicing (see DEFAULT_FILENAME_SEARCH_LIMIT). An unanchored match on
-    a short fragment across tens of millions of rows is what OOM-killed the
-    server's single worker, so it is refused here with a way to narrow it,
-    rather than sent with a limit that only looks protective.
+    before slicing (see WHOLE_FILENAME_MIN_LENGTH), which is what OOM-killed
+    the server's single worker. This is a mitigation and not a guarantee — a
+    search that passes here can still be huge, and the reliable fix is a
+    server-side LIMIT — but the shapes that are certainly enormous are refused
+    with a way to narrow them, rather than sent with a limit that only looks
+    protective.
     """
-    if matching not in ("contains", "endswith"):
-        return None
     if dataset or uniqueid:
+        # Narrowed to one dataset (or one holding); the worst case is bounded
+        # by that dataset's size rather than the whole archive.
         return None
-    if len(filename) >= UNANCHORED_FILENAME_MIN_LENGTH:
+    if matching is None and len(filename) >= WHOLE_FILENAME_MIN_LENGTH:
+        # A whole filename with no wildcard matching: a handful of rows.
         return None
     return {
         "error": ToolErrorCode.INVALID_ARGUMENT.value,
-        "field": "matching",
+        "field": "dataset",
         "message": (
-            f"A '{matching}' search for {filename!r} cannot use an index and would scan "
-            "every indexed file — tens of millions of rows, all of them loaded into "
-            "memory before any limit is applied. This has taken the server down before, "
-            "so it is refused. Narrow it with `dataset` (e.g. dataset='2mass.allsky'), "
-            f"give a fragment of at least {UNANCHORED_FILENAME_MIN_LENGTH} characters, or "
-            "use matching='startswith', which can use the index."
+            f"This search — {filename!r}"
+            + (f" with matching='{matching}'" if matching else "")
+            + " and no dataset — would be run against every indexed file, and the "
+            "endpoint loads every matching row into memory before any limit is applied. "
+            "It has taken the server down before, so it is refused. Narrow it with "
+            "`dataset` (e.g. dataset='2mass.allsky' or dataset='galex'), or with "
+            "`uniqueid`. A search with no `matching` and a complete filename of at least "
+            f"{WHOLE_FILENAME_MIN_LENGTH} characters is also accepted."
         ),
     }
 

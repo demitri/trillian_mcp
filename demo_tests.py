@@ -225,6 +225,12 @@ def offline_valid(r: Results) -> None:
             call["params"]["datasets"], "galex.gr6,wise.allwise")
 
     with recording() as rec:
+        server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits")
+        call = rec.call
+    r.equal("filename search: a whole filename with no matching mode is admitted",
+            call["params"]["filename"], "aJ_asky_980420n_s055_0001.fits")
+
+    with recording() as rec:
         server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits",
                                         matching="startswith", dataset="2mass.allsky", limit=5)
         call = rec.call
@@ -236,7 +242,7 @@ def offline_valid(r: Results) -> None:
 
     result = None
     with recording(data=[{"scidd": "x"}] * 5):
-        result = server_skeleton.filename_search("something.fits", limit=5)
+        result = server_skeleton.filename_search("something.fits", dataset="2mass", limit=5)
     r.equal("filename search: reports the applied limit", result["limit_applied"], 5)
     r.check("filename search: flags a result set that reaches the limit",
             result.get("truncated") is True, json.dumps(result)[:200])
@@ -396,9 +402,38 @@ def offline_invalid(r: Results) -> None:
         r.error_is("filename search: too-short filename",
                    server_skeleton.filename_search("abc"),
                    ToolErrorCode.VALIDATION_FAILED)
-        r.error_is("filename search: unanchored short fragment refused (would scan the table)",
+        r.error_is("filename search: unanchored fragment with no dataset refused",
                    server_skeleton.filename_search("sg31", matching="contains"),
                    ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: common prefix with no dataset refused (an index bounds speed, not memory)",
+                   server_skeleton.filename_search("aJ_a", matching="startswith"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: long common fragment with no dataset still refused",
+                   server_skeleton.filename_search("_asky_980420n_s055", matching="contains"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("catalog search: columns=\"\" refused (only omission means default)",
+                   server_skeleton.gaia_edr3_cone_search(ra="10d", dec="10d", radius="10 arcsec",
+                                                         columns=""),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: keyword_operator without a keyword refused",
+                   server_skeleton.fits_header_search(keyword_operator="contains", value="x",
+                                                      value_operator="is"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: header_query plus keyword_operator refused",
+                   server_skeleton.fits_header_search(
+                       header_query='[{"value":"x","value_operator":"is"}]',
+                       keyword_operator="contains"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: empty keyword refused, not widened to value-only",
+                   server_skeleton.fits_header_search(keyword="", value="x", value_operator="is"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        for bad in ("nan", "inf", "-inf"):
+            r.error_is(f"radius {bad!r} refused before it reaches the wire",
+                       server_skeleton.two_mass_cone_search(ra="10d", dec="10d", radius=bad),
+                       ToolErrorCode.INVALID_ARGUMENT)
+            r.error_is(f"ra {bad!r} refused before it reaches the wire",
+                       server_skeleton.file_cone_search(ra=bad, dec="10d", radius="0.01"),
+                       ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("filename search: empty dataset refused, not dropped",
                    server_skeleton.filename_search("something.fits", dataset="  "),
                    ToolErrorCode.INVALID_ARGUMENT)
@@ -436,7 +471,8 @@ def offline_invalid(r: Results) -> None:
                        value="y", value_operator="is"),
                    ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("filename search: unknown matching mode",
-                   server_skeleton.filename_search("something.fits", matching="fuzzy"),
+                   server_skeleton.filename_search("something.fits", dataset="2mass",
+                                                   matching="fuzzy"),
                    ToolErrorCode.VALIDATION_FAILED)
         r.error_is("images containing point: limit above the server's silent clamp refused",
                    server_skeleton.images_containing_point(ra="10d", dec="10d", limit=9000),

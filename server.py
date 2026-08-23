@@ -167,7 +167,7 @@ def images_in_polygon(
 @mcp.tool()
 def fits_header_search(
     keyword: str | None = None,
-    keyword_operator: str = "is",
+    keyword_operator: str | None = None,
     value: str | None = None,
     value_operator: str | None = None,
     header_query: str | None = None,
