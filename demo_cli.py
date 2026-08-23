@@ -12,7 +12,13 @@ from server_skeleton import (
     filename_search,
     gaia_edr3_cone_search,
     gaia_edr3_lookup,
+    file_metadata,
+    fits_header_search,
     get_catalog_columns,
+    get_file_record,
+    image_cutout,
+    images_containing_point,
+    images_in_polygon,
     list_datasets,
     resolve_scidd,
     two_mass_cone_search,
@@ -70,6 +76,47 @@ def main() -> None:
     columns_cmd.add_argument("--catalog", required=True)
     columns_cmd.add_argument("--release")
 
+    point_cmd = subparsers.add_parser("images-containing-point")
+    point_cmd.add_argument("--ra", required=True)
+    point_cmd.add_argument("--dec", required=True, help="Use --dec=-23:20:36 to avoid flag parsing.")
+    point_cmd.add_argument("--datasets")
+    point_cmd.add_argument("--channels")
+    point_cmd.add_argument("--limit", type=int)
+
+    polygon_cmd = subparsers.add_parser("images-in-polygon")
+    polygon_cmd.add_argument("--polygon", required=True, help='JSON, e.g. "[[83.5,22.0],[83.7,22.0],[83.7,22.2]]"')
+    polygon_cmd.add_argument("--datasets")
+    polygon_cmd.add_argument("--channels")
+    polygon_cmd.add_argument("--limit", type=int)
+
+    header_cmd = subparsers.add_parser("fits-header-search")
+    header_cmd.add_argument("--keyword")
+    header_cmd.add_argument("--keyword-operator", default="is")
+    header_cmd.add_argument("--value")
+    header_cmd.add_argument("--value-operator")
+    header_cmd.add_argument("--header-query", help="JSON array of clause objects")
+    header_cmd.add_argument("--returned-keywords")
+    header_cmd.add_argument("--filename-contains")
+    header_cmd.add_argument("--datasets")
+    header_cmd.add_argument("--channels")
+    header_cmd.add_argument("--limit", type=int)
+
+    cutout_cmd = subparsers.add_parser("image-cutout")
+    cutout_cmd.add_argument("--dataset", required=True)
+    cutout_cmd.add_argument("--release", required=True)
+    cutout_cmd.add_argument("--ra", required=True)
+    cutout_cmd.add_argument("--dec", required=True, help="Use --dec=-23:20:36 to avoid flag parsing.")
+    cutout_cmd.add_argument("--boxsize", required=True, type=int)
+    cutout_cmd.add_argument("--channel")
+
+    metadata_cmd = subparsers.add_parser("file-metadata")
+    metadata_cmd.add_argument("--fileid", required=True)
+
+    record_cmd = subparsers.add_parser("file-record")
+    record_cmd.add_argument("--dataset", required=True)
+    record_cmd.add_argument("--release", required=True)
+    record_cmd.add_argument("--filename", required=True)
+
     args = parser.parse_args()
 
     if args.command == "two-mass-cone-search":
@@ -102,6 +149,35 @@ def main() -> None:
         result = list_datasets()
     elif args.command == "catalog-columns":
         result = get_catalog_columns(args.dataset, args.catalog, release=args.release)
+    elif args.command == "images-containing-point":
+        result = images_containing_point(
+            args.ra, args.dec, datasets=args.datasets, channels=args.channels, limit=args.limit
+        )
+    elif args.command == "images-in-polygon":
+        result = images_in_polygon(
+            args.polygon, datasets=args.datasets, channels=args.channels, limit=args.limit
+        )
+    elif args.command == "fits-header-search":
+        result = fits_header_search(
+            keyword=args.keyword,
+            keyword_operator=args.keyword_operator,
+            value=args.value,
+            value_operator=args.value_operator,
+            header_query=args.header_query,
+            returned_keywords=args.returned_keywords,
+            filename_contains=args.filename_contains,
+            datasets=args.datasets,
+            channels=args.channels,
+            limit=args.limit,
+        )
+    elif args.command == "image-cutout":
+        result = image_cutout(
+            args.dataset, args.release, args.ra, args.dec, args.boxsize, channel=args.channel
+        )
+    elif args.command == "file-metadata":
+        result = file_metadata(args.fileid)
+    elif args.command == "file-record":
+        result = get_file_record(args.dataset, args.release, args.filename)
     else:
         raise SystemExit(f"Unknown command: {args.command}")
 

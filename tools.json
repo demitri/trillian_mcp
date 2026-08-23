@@ -230,6 +230,227 @@
           "filename"
         ]
       }
+    },
+    {
+      "name": "images_containing_point",
+      "description": "Find images whose footprint contains a sky position (containment, not a radial search).",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ra": {
+            "type": "string",
+            "description": "Right ascension"
+          },
+          "dec": {
+            "type": "string",
+            "description": "Declination"
+          },
+          "datasets": {
+            "type": "string",
+            "description": "Comma-separated datasets, e.g. galex.gr6,wise.allwise"
+          },
+          "channels": {
+            "type": "string",
+            "description": "Comma-separated dataset.channel values, e.g. galex.nuv"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000,
+            "description": "Maximum results; the server clamps above 5000"
+          }
+        },
+        "required": [
+          "ra",
+          "dec"
+        ]
+      }
+    },
+    {
+      "name": "images_in_polygon",
+      "description": "Find images overlapping an arbitrary sky polygon.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "polygon": {
+            "type": "string",
+            "description": "JSON array of at least three [ra, dec] pairs in degrees"
+          },
+          "datasets": {
+            "type": "string",
+            "description": "Comma-separated datasets"
+          },
+          "channels": {
+            "type": "string",
+            "description": "Comma-separated dataset.channel values"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20000,
+            "description": "Maximum results (default 2000)"
+          }
+        },
+        "required": [
+          "polygon"
+        ]
+      }
+    },
+    {
+      "name": "fits_header_search",
+      "description": "Search the indexed FITS headers by keyword and/or value.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "keyword": {
+            "type": "string",
+            "description": "Header keyword, e.g. TELESCOP"
+          },
+          "keyword_operator": {
+            "type": "string",
+            "enum": [
+              "is",
+              "contains",
+              "starts with",
+              "ends with"
+            ],
+            "description": "How the keyword is matched (default: is)"
+          },
+          "value": {
+            "type": "string",
+            "description": "Header value to match"
+          },
+          "value_operator": {
+            "type": "string",
+            "enum": [
+              "is",
+              "contains",
+              "starts with",
+              "ends with",
+              "equals",
+              "greater than",
+              "less than"
+            ],
+            "description": "Text comparison (is/contains/starts with/ends with) or numeric comparison (equals/greater than/less than)"
+          },
+          "header_query": {
+            "type": "string",
+            "description": "JSON array of clause objects, for multi-clause searches"
+          },
+          "returned_keywords": {
+            "type": "string",
+            "description": "Comma-separated header keywords to return"
+          },
+          "filename_contains": {
+            "type": "string",
+            "description": "Restrict to files whose name contains this"
+          },
+          "datasets": {
+            "type": "string",
+            "description": "Comma-separated datasets"
+          },
+          "channels": {
+            "type": "string",
+            "description": "Comma-separated dataset.channel values"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Maximum results"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "image_cutout",
+      "description": "Request a square image cutout around a sky position; returns the SciDDs of the HDUs containing it.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "description": "galex, sdss or wise"
+          },
+          "release": {
+            "type": "string",
+            "description": "gr6/gr7 (galex), dr9 (sdss), allwise (wise)"
+          },
+          "ra": {
+            "type": "string",
+            "description": "Right ascension"
+          },
+          "dec": {
+            "type": "string",
+            "description": "Declination"
+          },
+          "boxsize": {
+            "type": "integer",
+            "minimum": 3,
+            "maximum": 500,
+            "description": "Cutout side in pixels"
+          },
+          "channel": {
+            "type": "string",
+            "description": "GALEX only: fuv or nuv"
+          }
+        },
+        "required": [
+          "dataset",
+          "release",
+          "ra",
+          "dec",
+          "boxsize"
+        ]
+      }
+    },
+    {
+      "name": "file_metadata",
+      "description": "Metadata for one indexed file by name: filename, retrieval URL, size, dataset and release.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "fileid": {
+            "type": "string",
+            "description": "Filename of an indexed file"
+          }
+        },
+        "required": [
+          "fileid"
+        ]
+      }
+    },
+    {
+      "name": "get_file_record",
+      "description": "The file record for one file in a dataset release: filename, retrieval URL, uncompressed size, stored sha256.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "description": "galex or wise"
+          },
+          "release": {
+            "type": "string",
+            "description": "gr6/gr7 (galex) or allsky (wise)"
+          },
+          "filename": {
+            "type": "string",
+            "description": "Filename; matched as a prefix so a .gz holding is found from its bare name"
+          }
+        },
+        "required": [
+          "dataset",
+          "release",
+          "filename"
+        ]
+      }
     }
   ]
 }

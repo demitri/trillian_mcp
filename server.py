@@ -15,10 +15,16 @@ from mcp.server.fastmcp import FastMCP
 
 from server_skeleton import (
     file_cone_search as file_cone_search_impl,
+    file_metadata as file_metadata_impl,
     filename_search as filename_search_impl,
+    fits_header_search as fits_header_search_impl,
     gaia_edr3_cone_search as gaia_edr3_cone_search_impl,
     gaia_edr3_lookup as gaia_edr3_lookup_impl,
     get_catalog_columns as get_catalog_columns_impl,
+    get_file_record as get_file_record_impl,
+    image_cutout as image_cutout_impl,
+    images_containing_point as images_containing_point_impl,
+    images_in_polygon as images_in_polygon_impl,
     list_datasets as list_datasets_impl,
     resolve_scidd as resolve_scidd_impl,
     two_mass_cone_search as two_mass_cone_search_impl,
@@ -121,6 +127,87 @@ def filename_search(
         dataset=dataset,
         limit=limit,
     )
+
+
+
+# ---------------------------------------------------------------------------
+# Images and files
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def images_containing_point(
+    ra: str,
+    dec: str,
+    datasets: str | None = None,
+    channels: str | None = None,
+    limit: int | None = None,
+) -> dict:
+    """Find images whose footprint contains a sky position — "which exposures actually cover this star?". Unlike file_cone_search (a radial search around a position) this tests containment in the image footprint. `datasets` and `channels` are comma-separated (e.g. datasets="galex.gr6,wise.allwise", channels="galex.nuv"). Use strings for ra/dec; include the sign for dec."""
+    return images_containing_point_impl(ra=ra, dec=dec, datasets=datasets, channels=channels, limit=limit)
+
+
+@mcp.tool()
+def images_in_polygon(
+    polygon: str,
+    datasets: str | None = None,
+    channels: str | None = None,
+    limit: int | None = None,
+) -> dict:
+    """Find images overlapping an arbitrary sky polygon. `polygon` is a JSON array of at least three [ra, dec] pairs in degrees, e.g. [[83.5,22.0],[83.7,22.0],[83.7,22.2],[83.5,22.2]]. `datasets` and `channels` are comma-separated."""
+    return images_in_polygon_impl(polygon=polygon, datasets=datasets, channels=channels, limit=limit)
+
+
+@mcp.tool()
+def fits_header_search(
+    keyword: str | None = None,
+    keyword_operator: str = "is",
+    value: str | None = None,
+    value_operator: str | None = None,
+    header_query: str | None = None,
+    returned_keywords: str | None = None,
+    filename_contains: str | None = None,
+    datasets: str | None = None,
+    channels: str | None = None,
+    limit: int | None = None,
+) -> dict:
+    """Search the indexed FITS headers. Simple form: keyword="TELESCOP", value="SDSS 2.5-M", value_operator="is". Text comparisons are is/contains/starts with/ends with; numeric comparisons are equals/greater than/less than and require a numeric value. Multi-clause form: header_query as a JSON array, e.g. [{"keyword":"EXPTIME","kw_operator":"is","value":100,"value_operator":"greater than"}]. `returned_keywords` is a comma-separated list of header keywords to return."""
+    return fits_header_search_impl(
+        keyword=keyword,
+        keyword_operator=keyword_operator,
+        value=value,
+        value_operator=value_operator,
+        header_query=header_query,
+        returned_keywords=returned_keywords,
+        filename_contains=filename_contains,
+        datasets=datasets,
+        channels=channels,
+        limit=limit,
+    )
+
+
+@mcp.tool()
+def image_cutout(
+    dataset: str,
+    release: str,
+    ra: str,
+    dec: str,
+    boxsize: int,
+    channel: str | None = None,
+) -> dict:
+    """Request a square image cutout around a sky position. `boxsize` is in pixels (3-500). Supported: galex/gr6 and galex/gr7 (channel fuv or nuv), sdss/dr9, wise/allwise. Returns the SciDDs of the HDUs containing the position; pass one to resolve_scidd for a retrieval URL."""
+    return image_cutout_impl(dataset=dataset, release=release, ra=ra, dec=dec, boxsize=boxsize, channel=channel)
+
+
+@mcp.tool()
+def file_metadata(fileid: str) -> dict:
+    """Metadata for one indexed file by name: filename, retrieval URL, size, dataset and release."""
+    return file_metadata_impl(fileid=fileid)
+
+
+@mcp.tool()
+def get_file_record(dataset: str, release: str, filename: str) -> dict:
+    """The file record for one file in a dataset release: filename, retrieval URL, uncompressed size and stored sha256. Supported: galex/gr6, galex/gr7, wise/allsky. The filename is matched as a prefix, so a holding stored as name.fits.gz is found from "name.fits"."""
+    return get_file_record_impl(dataset=dataset, release=release, filename=filename)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,147 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "http://trillianverse.org/schemas/datasets/allwise",
+	"title": "Trillian API HDU Header Query Request",
+	"description": "A search against the HDU headers that are indexed in the Trillian database.",
+	"type": "object",
+	"minProperties": 1,
+	"additionalProperties": false,
+	"properties": {
+		"header_query": {
+			"type": "array",
+			"uniqueItems": true,
+			"minItems": 1,
+			"items": {
+				"oneOf": [
+					{
+						"type": "object",
+						"properties": {
+							"keyword": {
+								"type": "string",
+								"pattern" : "[A-Z0-9_-]"
+
+							},
+							"kw_operator" : {
+								"type" : "string",
+								"enum" : ["is", "contains", "starts with", "ends with"]
+							},
+							"value": {
+								"type": "string"
+							},
+							"value_operator": {
+								"type": "string",
+								"enum": ["is", "contains", "starts with","ends with"]
+							}
+						},
+						"oneOf" : [
+							{ "required": ["keyword", "kw_operator"] },
+							{ "required": ["value", "value_operator"] },
+							{ "required": ["keyword", "kw_operator", "value", "value_operator"] }
+						]
+					},
+					{
+						"type": "object",
+						"properties": {
+							"keyword": {
+								"type": "string"
+							},
+							"kw_operator" : {
+								"type" : "string",
+								"enum" : ["is", "contains", "starts with", "ends with"]
+							},
+							"value": {
+								"type": "number"
+							},
+							"value_operator": {
+								"type": "string",
+								"enum": ["equals", "greater than", "less than"]
+							}
+						},
+						"oneOf" : [
+							{ "required": ["keyword", "kw_operator"] },
+							{ "required": ["value", "value_operator"] },
+							{ "required": ["keyword", "kw_operator", "value", "value_operator"] }
+						]
+					}
+				]
+			}
+		},
+		"filename_query": {
+			"type": "object",
+			"properties": {
+				"value": {
+					"type": "string"
+				},
+				"comparison": {
+					"type": "string",
+					"enum": [
+						"is",
+						"contains",
+						"starts with",
+						"ends with"
+					]
+				}
+			},
+			"required": [
+				"value",
+				"comparison"
+			]
+		},
+		"returned_keywords": {
+			"type": "array",
+			"uniqueItems": true,
+			"minItems": 1,
+			"items": {
+				"type": "string",
+				"pattern" : "[A-Z0-9_-]+",
+				"minLength": 1,
+				"maxLength": 8
+			}
+		},
+		"datasets": {
+			"type": "array",
+			"uniqueItems": true,
+			"minItems": 1,
+			"items": {
+				"type": "string",
+				"oneOf": [
+					{
+						"enum": [
+							"sdss",
+							"galex",
+							"des",
+							"2mass",
+							"wise"
+						]
+					},
+					{
+						"pattern": "^[a-z0-9-_]+\\.[a-z0-9-_]+$"
+					}
+				]
+			}
+		},
+		"channels": {
+			"type": "array",
+			"uniqueItems": true,
+			"minItems": 1,
+			"items": {
+				"type": "string",
+				"oneOf": [
+					{
+						"pattern": "^[0-9a-z]+\\.[0-9a-z]$"
+					},
+					{
+						"pattern": "^[0-9a-z]+\\.[0-9a-z]\\.[0-9a-z]$"
+					}
+				]
+			}
+		},
+		"limit" : {
+			"type" : "integer",
+			"minimum": 1
+		}
+	},
+	"required": [
+		"header_query"
+	]
+}

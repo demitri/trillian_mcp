@@ -143,9 +143,9 @@ def _parse_ra(value: str | float | int) -> float:
         raise AmbiguousUnitError("ra", raw, "Is RA in hours or degrees?")
 
     if any(token in lowered for token in ["hour", "hr", "hrs", "h"]):
-        return Angle(raw, unit=u.hourangle).degree
+        return float(Angle(raw, unit=u.hourangle).degree)
 
-    return Angle(raw, unit=u.deg).degree
+    return float(Angle(raw, unit=u.deg).degree)
 
 
 def _parse_dec(value: str | float | int) -> float:
@@ -159,23 +159,23 @@ def _parse_dec(value: str | float | int) -> float:
         raise AmbiguousUnitError("dec", raw, "Declination must be in degrees, not hours.")
 
     unit = u.deg if any(token in lowered for token in ["deg", "d"]) else u.deg
-    return Angle(raw, unit=unit).degree
+    return float(Angle(raw, unit=unit).degree)
 
 
 def _radius_to_arcsec(value: str | float | int, default_unit: u.Unit) -> float:
     if isinstance(value, (int, float)):
-        return Angle(value, unit=default_unit).arcsec
+        return float(Angle(value, unit=default_unit).arcsec)
 
     raw = _normalize_angle_string(str(value))
     if _is_number_string(raw):
-        return Angle(float(raw), unit=default_unit).arcsec
+        return float(Angle(float(raw), unit=default_unit).arcsec)
 
-    return Angle(raw).arcsec
+    return float(Angle(raw).arcsec)
 
 
 def _radius_for_file_cone_search(value: str | float | int, default_unit: u.Unit) -> float | str:
     if isinstance(value, (int, float)):
-        return Angle(value, unit=default_unit).degree
+        return float(Angle(value, unit=default_unit).degree)
 
     raw = _normalize_angle_string(str(value))
     lowered = raw.lower()
@@ -189,9 +189,9 @@ def _radius_for_file_cone_search(value: str | float | int, default_unit: u.Unit)
         return f"{_format_unit_value(arcsec)}\""
 
     if _is_number_string(raw):
-        return Angle(float(raw), unit=default_unit).degree
+        return float(Angle(float(raw), unit=default_unit).degree)
 
-    return Angle(raw).degree
+    return float(Angle(raw).degree)
 
 
 def _validate(schema_relative_path: str, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -909,8 +909,9 @@ def file_cone_search(
     radius_value = _radius_for_file_cone_search(radius, default_unit=u.deg)
 
     params: Dict[str, Any] = {"ra": ra_deg, "dec": dec_deg, "radius": radius_value}
-    if datasets:
-        params["datasets"] = [x.strip() for x in datasets.split(",") if x.strip()]
+    dataset_list = _csv_list(datasets)
+    if dataset_list:
+        params["datasets"] = dataset_list
     if filename_filter:
         params["filename-filter"] = filename_filter
 
@@ -918,7 +919,16 @@ def file_cone_search(
     if validation_error:
         return validation_error
 
-    result = _request("/astro/data/file-cone-search", params)
+    # The schema models `datasets` as an array, but the endpoint reads it by
+    # splitting a single comma-separated string. Sent as a list, `requests`
+    # emits repeated query parameters, which Falcon hands the endpoint as a
+    # list and its .split() then fails on — so more than one dataset used to
+    # break the call. Validate the list, send the joined string.
+    wire = dict(params)
+    if dataset_list:
+        wire["datasets"] = ",".join(dataset_list)
+
+    result = _request("/astro/data/file-cone-search", wire)
     return {"status": result.status, "data": result.data}
 
 
@@ -988,6 +998,407 @@ def filename_search(
             "`limit` (large limits are slow and memory-hungry on the server)."
         )
     return payload
+
+
+# ----------------------------------------------------------------------------
+# Image and file discovery (Tier 2)
+# ----------------------------------------------------------------------------
+
+# The images-containing-point endpoint declares `limit` up to 20000 in its
+# request schema but silently clamps anything above this to it. Asking for more
+# and getting fewer without being told is exactly the kind of quiet truncation a
+# model cannot detect, so a larger `limit` is refused here with the reason.
+IMAGES_CONTAINING_POINT_SERVER_LIMIT = 5000
+
+# `images-in-polygon` applies this when no limit is given (the schema allows up
+# to 20000). Stated so the caller knows what it got.
+IMAGES_IN_POLYGON_DEFAULT_LIMIT = 2000
+
+# Datasets/releases the cutout service can serve, from cutout.py's
+# `maximum_radius` table — the server 404s with a developer note for anything
+# else. NOTE the disagreement with cutout_request.json, which spells 2MASS
+# "twomass" in its oneOf while the radius table uses "2mass": no spelling
+# satisfies both, so 2MASS cutouts are currently unreachable. This is a server
+# defect, reported to the caller rather than papered over (see README).
+CUTOUT_RADIUS_TABLE_KEYS = {"galex.gr6", "galex.gr7", "sdss.dr9", "wise.allwise", "2mass.allsky"}
+
+# What a caller can actually ask for: the radius table minus the 2MASS entry no
+# spelling reaches (see above). Kept separate from the table itself so the
+# table stays a faithful copy of the server's.
+CUTOUT_REACHABLE = sorted(CUTOUT_RADIUS_TABLE_KEYS - {"2mass.allsky"})
+
+
+def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Optional[Dict[str, Any]]]:
+    """Parse a JSON-valued tool argument; returns (value, error) with one None."""
+    try:
+        return json.loads(text), None
+    except (ValueError, TypeError) as exc:
+        return None, {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": field,
+            "value": text[:200],
+            "message": f"`{field}` must be JSON ({expected}); it could not be parsed: {exc}",
+        }
+
+
+def _csv_list(value: Optional[str]) -> Optional[List[str]]:
+    if not value:
+        return None
+    items = [item.strip() for item in value.split(",") if item.strip()]
+    return items or None
+
+
+@tool
+def images_containing_point(
+    ra: str,
+    dec: str,
+    datasets: Optional[str] = None,
+    channels: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Find the images whose footprint actually contains a sky position
+    (``GET /astro/data/images-containing-point``).
+
+    Unlike file_cone_search, which is a radial search around a position, this
+    tests containment in the image footprint — the right question for "which
+    exposures cover this star?".
+    """
+    try:
+        ra_deg = _parse_ra(ra)
+        dec_deg = _parse_dec(dec)
+    except AmbiguousUnitError as exc:
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field,
+                "value": exc.value, "question": exc.question}
+
+    params: Dict[str, Any] = {"ra": ra_deg, "dec": dec_deg}
+    dataset_list = _csv_list(datasets)
+    channel_list = _csv_list(channels)
+    if dataset_list:
+        params["datasets"] = dataset_list
+    if channel_list:
+        params["channels"] = channel_list
+    if limit is not None:
+        limit = int(limit)
+        if limit > IMAGES_CONTAINING_POINT_SERVER_LIMIT:
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": "limit",
+                "value": limit,
+                "maximum": IMAGES_CONTAINING_POINT_SERVER_LIMIT,
+                "message": (
+                    f"This endpoint silently reduces any limit above "
+                    f"{IMAGES_CONTAINING_POINT_SERVER_LIMIT} to that value, so a larger "
+                    "request would return fewer results than asked for without saying so. "
+                    f"Ask for at most {IMAGES_CONTAINING_POINT_SERVER_LIMIT}, or narrow the "
+                    "search with `datasets`/`channels`."
+                ),
+            }
+        params["limit"] = limit
+
+    validation_error = _validate("file-point-search/images_containing_point_request.json", params)
+    if validation_error:
+        return validation_error
+
+    # The endpoint parses `datasets`/`channels` by splitting one string on
+    # commas; sending them as repeated query parameters would arrive as a list
+    # and break that. Validate the list form, send the joined form.
+    wire = dict(params)
+    if dataset_list:
+        wire["datasets"] = ",".join(dataset_list)
+    if channel_list:
+        wire["channels"] = ",".join(channel_list)
+
+    result = _request("/astro/data/images-containing-point", wire)
+    unavailable = _endpoint_unavailable(result, "/astro/data/images-containing-point")
+    if unavailable:
+        return unavailable
+    return {"status": result.status, "data": result.data}
+
+
+@tool
+def images_in_polygon(
+    polygon: str,
+    datasets: Optional[str] = None,
+    channels: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Find images overlapping an arbitrary sky polygon
+    (``POST /astro/data/images-in-polygon``).
+
+    `polygon` is a JSON array of at least three [ra, dec] pairs in degrees,
+    e.g. ``[[83.5,22.0],[83.7,22.0],[83.7,22.2],[83.5,22.2]]``.
+    """
+    vertices, error = _parse_json_argument(
+        "polygon", polygon, "an array of at least three [ra, dec] pairs in degrees")
+    if error:
+        return error
+
+    body: Dict[str, Any] = {"polygon": vertices}
+    dataset_list = _csv_list(datasets)
+    channel_list = _csv_list(channels)
+    if dataset_list:
+        body["datasets"] = dataset_list
+    if channel_list:
+        body["channels"] = channel_list
+    applied_limit = IMAGES_IN_POLYGON_DEFAULT_LIMIT if limit is None else int(limit)
+    body["limit"] = applied_limit
+
+    validation_error = _validate("file-polygon-search/images_in_polygon_request.json", body)
+    if validation_error:
+        return validation_error
+
+    result = _request_post("/astro/data/images-in-polygon", body)
+    unavailable = _endpoint_unavailable(result, "/astro/data/images-in-polygon")
+    if unavailable:
+        return unavailable
+
+    payload: Dict[str, Any] = {
+        "status": result.status,
+        "data": result.data,
+        "limit_applied": applied_limit,
+    }
+    if isinstance(result.data, list) and len(result.data) >= applied_limit:
+        payload["truncated"] = True
+        payload["note"] = (
+            f"The result reached the applied limit of {applied_limit}; there are probably "
+            "more images. Raise `limit` or use a smaller polygon."
+        )
+    return payload
+
+
+@tool
+def fits_header_search(
+    keyword: Optional[str] = None,
+    keyword_operator: str = "is",
+    value: Optional[str] = None,
+    value_operator: Optional[str] = None,
+    header_query: Optional[str] = None,
+    returned_keywords: Optional[str] = None,
+    filename_contains: Optional[str] = None,
+    datasets: Optional[str] = None,
+    channels: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Search the indexed FITS headers (``POST /astro/data/fits-header-search``).
+
+    Simple form: name a `keyword` (and optionally a `value` with a
+    `value_operator`) — e.g. keyword="TELESCOP", value="SDSS 2.5-M",
+    value_operator="is". String comparisons are is/contains/starts with/ends
+    with; numeric comparisons are equals/greater than/less than and make the
+    value a number.
+
+    Multi-clause form: pass `header_query` as a JSON array of clause objects,
+    e.g. ``[{"keyword":"EXPTIME","kw_operator":"is","value":100,
+    "value_operator":"greater than"}]``. Give either the simple arguments or
+    `header_query`, not both.
+    """
+    if header_query and keyword:
+        return {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": "header_query",
+            "message": ("Give either the simple `keyword`/`value` arguments or the "
+                        "`header_query` JSON array, not both — there is no defined way to "
+                        "combine them."),
+        }
+
+    if header_query:
+        clauses, error = _parse_json_argument(
+            "header_query", header_query, "an array of header-clause objects")
+        if error:
+            return error
+    elif keyword or value:
+        clause: Dict[str, Any] = {}
+        if keyword:
+            clause["keyword"] = keyword
+            clause["kw_operator"] = keyword_operator
+        if value is not None:
+            if value_operator is None:
+                return {
+                    "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                    "field": "value_operator",
+                    "message": ("A `value` needs a `value_operator`: is / contains / starts with / "
+                                "ends with for text, or equals / greater than / less than for numbers."),
+                }
+            if value_operator in ("equals", "greater than", "less than"):
+                # numeric comparison: the schema's numeric clause requires a
+                # JSON number, so a non-numeric value here is a caller error,
+                # not something to quietly compare as text.
+                if not _is_number_string(value):
+                    return {
+                        "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                        "field": "value",
+                        "value": value,
+                        "message": (
+                            f"`value_operator` '{value_operator}' is a numeric comparison but "
+                            f"'{value}' is not a number. Use is/contains/starts with/ends with "
+                            "to compare header values as text."
+                        ),
+                    }
+                clause["value"] = float(value) if ("." in value or "e" in value.lower()) else int(value)
+            else:
+                clause["value"] = value
+            clause["value_operator"] = value_operator
+        clauses = [clause]
+    else:
+        return {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": "keyword",
+            "message": ("Give a `keyword` (e.g. TELESCOP), or a `value` with a "
+                        "`value_operator`, or a full `header_query` JSON array. A header "
+                        "search with no clause would scan every indexed header."),
+        }
+
+    body: Dict[str, Any] = {"header_query": clauses}
+    if filename_contains:
+        body["filename_query"] = {"value": filename_contains, "comparison": "contains"}
+    for field, raw in (("returned_keywords", returned_keywords),
+                       ("datasets", datasets),
+                       ("channels", channels)):
+        items = _csv_list(raw)
+        if items:
+            body[field] = items
+    if limit is not None:
+        body["limit"] = int(limit)
+
+    validation_error = _validate("files/hdu_header_search_request.json", body)
+    if validation_error:
+        return validation_error
+
+    result = _request_post("/astro/data/fits-header-search", body)
+    unavailable = _endpoint_unavailable(result, "/astro/data/fits-header-search")
+    if unavailable:
+        return unavailable
+    return {"status": result.status, "data": result.data}
+
+
+@tool
+def image_cutout(
+    dataset: str,
+    release: str,
+    ra: str,
+    dec: str,
+    boxsize: int,
+    channel: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Ask for a square image cutout around a position
+    (``GET /astro/data/{dataset}/{release}/cutout``).
+
+    `boxsize` is in pixels (3–500). The service answers with the SciDDs of the
+    HDUs that contain the position — resolve one with resolve_scidd to get a
+    retrieval URL.
+    """
+    try:
+        ra_deg = _parse_ra(ra)
+        dec_deg = _parse_dec(dec)
+    except AmbiguousUnitError as exc:
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field,
+                "value": exc.value, "question": exc.question}
+
+    if dataset in ("2mass", "twomass"):
+        # Neither spelling can work: the request schema enumerates "twomass"
+        # while the server's own maximum-radius table is keyed "2mass", so one
+        # or the other always rejects. Say so instead of returning a
+        # schema error or a bare 404 the caller would read as "no coverage".
+        return {
+            "error": ToolErrorCode.ENDPOINT_UNAVAILABLE.value,
+            "endpoint": "/astro/data/{dataset}/{release}/cutout",
+            "dataset": dataset,
+            "message": (
+                "2MASS cutouts are not currently reachable: the server's cutout request "
+                "schema spells this dataset 'twomass' while its maximum-radius table is "
+                "keyed '2mass', so 'twomass' passes validation and then 404s, and '2mass' "
+                "fails validation. This is a server-side inconsistency, not a problem with "
+                "the request. Use file_cone_search or images_containing_point to find the "
+                "2MASS images covering the position instead."
+            ),
+        }
+
+    request_data: Dict[str, Any] = {
+        "dataset": dataset,
+        "release": release,
+        "ra": ra_deg,
+        "dec": dec_deg,
+        "boxsize": int(boxsize),
+    }
+    if channel:
+        request_data["channel"] = channel
+
+    # Checked before schema validation: the cutout schema is a `oneOf` over
+    # per-dataset branches, so an unsupported dataset/release fails it with
+    # "is not valid under any of the given schemas", which names nothing the
+    # caller can act on.
+    if f"{dataset}.{release}" not in CUTOUT_RADIUS_TABLE_KEYS:
+        return {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": "release",
+            "value": f"{dataset}.{release}",
+            "available": CUTOUT_REACHABLE,
+            "message": (
+                f"The cutout service has no coverage table for '{dataset}.{release}'; it "
+                f"serves {CUTOUT_REACHABLE}. Asking anyway returns a 404 "
+                "that looks like 'no image here' but is really 'unsupported release'."
+            ),
+        }
+
+    validation_error = _validate("shared/cutout_request.json", request_data)
+    if validation_error:
+        return validation_error
+
+    params = {"ra": ra_deg, "dec": dec_deg, "boxsize": int(boxsize)}
+    if channel:
+        params["channel"] = channel
+
+    path = f"/astro/data/{dataset}/{release}/cutout"
+    result = _request(path, params)
+    unavailable = _endpoint_unavailable(result, path)
+    if unavailable:
+        return unavailable
+    return {"status": result.status, "data": result.data}
+
+
+@tool
+def file_metadata(fileid: str) -> Dict[str, Any]:
+    """
+    Metadata for one indexed file by name (``GET /metadata?fileid=…``):
+    filename, retrieval URL, size, dataset and release.
+    """
+    params = {"fileid": fileid}
+    validation_error = _validate("file_metadata/file_metadata_request.json", params)
+    if validation_error:
+        return validation_error
+
+    result = _request("/metadata", params)
+    unavailable = _endpoint_unavailable(result, "/metadata")
+    if unavailable:
+        return unavailable
+    return {"status": result.status, "data": result.data}
+
+
+@tool
+def get_file_record(dataset: str, release: str, filename: str) -> Dict[str, Any]:
+    """
+    The file record for one file in a dataset release
+    (``GET /astro/data/{dataset}/{release}/files/{filename}``): filename,
+    retrieval URL, uncompressed size and stored sha256.
+
+    The server matches the filename as a prefix so a holding stored with a
+    compression extension (.gz/.bz2) is found from its bare name.
+    """
+    request_data = {"dataset": dataset, "release": release, "filename": filename}
+    validation_error = _validate("files/scidd_file_request.json", request_data)
+    if validation_error:
+        return validation_error
+
+    path = f"/astro/data/{dataset}/{release}/files/{filename}"
+    result = _request(path, {})
+    unavailable = _endpoint_unavailable(result, path)
+    if unavailable:
+        return unavailable
+    return {"status": result.status, "data": result.data}
 
 
 def main() -> None:
