@@ -225,24 +225,22 @@ def offline_valid(r: Results) -> None:
             call["params"]["datasets"], "galex.gr6,wise.allwise")
 
     with recording() as rec:
-        server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits")
-        call = rec.call
-    r.equal("filename search: a whole filename with no matching mode is admitted",
-            call["params"]["filename"], "aJ_asky_980420n_s055_0001.fits")
-
-    with recording() as rec:
         server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits",
                                         matching="startswith", dataset="2mass.allsky", limit=5)
         call = rec.call
     r.equal("filename search: path", call["path"], "/astro/data/filename-search")
-    r.equal("filename search: dotted dataset split (dataset)", call["params"]["dataset"], "2mass")
-    r.equal("filename search: dotted dataset split (release)", call["params"]["release"], "allsky")
+    r.equal("filename search: the dotted dataset goes on the wire intact "
+            "(the endpoint reads no `release` parameter)",
+            call["params"]["dataset"], "2mass.allsky")
+    r.check("filename search: no separate release parameter is sent",
+            "release" not in call["params"], call["params"])
     r.equal("filename search: limit sent", call["params"]["limit"], 5)
     r.check("filename search: no `path` parameter is ever sent", "path" not in call["params"])
 
     result = None
     with recording(data=[{"scidd": "x"}] * 5):
-        result = server_skeleton.filename_search("something.fits", dataset="2mass", limit=5)
+        result = server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits",
+                                                 dataset="2mass.allsky", limit=5)
     r.equal("filename search: reports the applied limit", result["limit_applied"], 5)
     r.check("filename search: flags a result set that reaches the limit",
             result.get("truncated") is True, json.dumps(result)[:200])
@@ -288,6 +286,12 @@ def offline_valid(r: Results) -> None:
         call = rec.call
     r.equal("fits header search: fractional numeric clause value kept as a float",
             call["json"]["header_query"][0]["value"], 100.5)
+
+    with recording() as rec:
+        server_skeleton.fits_header_search(value="9007199254740993", value_operator="greater than")
+        call = rec.call
+    r.equal("fits header search: a large integer keeps every digit (not routed through float)",
+            call["json"]["header_query"][0]["value"], 9007199254740993)
 
     with recording() as rec:
         server_skeleton.image_cutout(dataset="galex", release="gr6", ra="83.633d",
@@ -425,6 +429,28 @@ def offline_invalid(r: Results) -> None:
         r.error_is("filename search: prefix with no dataset refused",
                    server_skeleton.filename_search("aJ_asky_980420n", matching="startswith"),
                    ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: complete filename with no dataset refused "
+                   "(the endpoint matches on a prefix even with no matching mode)",
+                   server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: uniqueid without a dataset refused (endpoint would 500)",
+                   server_skeleton.filename_search("aJ_asky_980420n_s055", uniqueid="980420n"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: uniqueid on a non-2MASS dataset refused",
+                   server_skeleton.filename_search("AIS_0_sg31-nd-int.fits", uniqueid="980420n",
+                                                   dataset="galex"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: NaN inside header_query refused",
+                   server_skeleton.fits_header_search(
+                       header_query='[{"value": NaN, "value_operator": "greater than"}]'),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: an overflowing literal inside header_query refused",
+                   server_skeleton.fits_header_search(
+                       header_query='[{"value": 1e309, "value_operator": "greater than"}]'),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("polygon: NaN vertex refused",
+                   server_skeleton.images_in_polygon("[[1,1],[2,2],[NaN,3]]"),
+                   ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("header search: empty filename_contains refused, not dropped",
                    server_skeleton.fits_header_search(value="x", value_operator="is",
                                                       filename_contains=""),
@@ -461,10 +487,11 @@ def offline_invalid(r: Results) -> None:
                        server_skeleton.file_cone_search(ra=bad, dec="10d", radius="0.01"),
                        ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("filename search: empty dataset refused, not dropped",
-                   server_skeleton.filename_search("something.fits", dataset="  "),
+                   server_skeleton.filename_search("aJ_asky_980420n_s055", dataset="  "),
                    ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("filename search: over-dotted dataset refused (server would drop a segment)",
-                   server_skeleton.filename_search("something.fits", dataset="2mass.allsky.extra"),
+                   server_skeleton.filename_search("aJ_asky_980420n_s055",
+                                                   dataset="2mass.allsky.extra"),
                    ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("catalog search: supplied-but-empty columns refused (would become SELECT *)",
                    server_skeleton.two_mass_cone_search(ra="10d", dec="10d", radius="9 arcsec",
@@ -497,7 +524,7 @@ def offline_invalid(r: Results) -> None:
                        value="y", value_operator="is"),
                    ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("filename search: unknown matching mode",
-                   server_skeleton.filename_search("something.fits", dataset="2mass",
+                   server_skeleton.filename_search("aJ_asky_980420n_s055", dataset="2mass",
                                                    matching="fuzzy"),
                    ToolErrorCode.VALIDATION_FAILED)
         r.error_is("images containing point: limit above the server's silent clamp refused",
@@ -695,6 +722,38 @@ def consistency(r: Results) -> None:
         r.equal(f"tools.json required arguments match the tool signature: {tool.name}",
                 sorted(schemas[tool.name].get("required", [])),
                 sorted(tool.inputSchema.get("required", [])))
+
+    # FastMCP derives its schema from the Python signature, so a `str | None`
+    # argument is advertised there as any string even where tools.json narrows
+    # it to an enum. Rather than compare the two schemas — which differ
+    # legitimately in descriptions and defaults — check the invariant that
+    # actually matters: an off-enum value must be refused by the implementation.
+    off_enum_probes = [
+        ("filename_search", dict(filename="aJ_asky_980420n_s055", dataset="2mass.allsky",
+                                 matching="contains"), "matching"),
+        ("galex_gasc_region_query", dict(region="[[1,1],[1,2],[2,2]]", catalog="tertiary"),
+         "catalog"),
+        ("fits_header_search", dict(value="x", value_operator="sort of like"), "value_operator"),
+        # keyword_operator's enum is moot while keyword clauses are refused
+        # outright, but the probe keeps that true rather than assumed.
+        ("fits_header_search", dict(keyword="TELESCOP", keyword_operator="sort of like",
+                                    value="x", value_operator="is"), "keyword_operator"),
+    ]
+    probed = set()
+    for name, arguments, field in off_enum_probes:
+        probed.add((name, field))
+        with recording() as rec:
+            result = getattr(server_skeleton, name)(**arguments)
+        r.check(f"{name}: an off-enum `{field}` is refused, not passed through",
+                "error" in result and not rec.calls,
+                f"{json.dumps(result)[:200]} / {len(rec.calls)} request(s)")
+
+    for name, schema in schemas.items():
+        for field, spec in schema.get("properties", {}).items():
+            if "enum" in spec:
+                r.check(f"tools.json enum on {name}.{field} has an enforcement probe",
+                        (name, field) in probed,
+                        "add one to off_enum_probes so the enum cannot become decorative")
 
 
 # ---------------------------------------------------------------------------

@@ -126,7 +126,7 @@ def filename_search(
     dataset: str | None = None,
     limit: int | None = None,
 ) -> dict:
-    """Search the file index by filename. `matching` selects how `filename` is compared; only 'startswith' is offered, because 'contains' and 'endswith' cannot be bounded by this endpoint and can take the server down. A search must be narrowed by `dataset` or `uniqueid` unless you give the complete filename. `uniqueid` disambiguates a filename that occurs in more than one place (e.g. a 2MASS scan id). `dataset` narrows the search and accepts either a dataset name (2mass, galex, sdss, wise) or the dotted dataset.release form (2mass.allsky). Broad searches are expensive: a limit is always applied (default 1000) and reported back as limit_applied."""
+    """Search the file index by filename. `matching` selects how `filename` is compared; only 'startswith' is offered, because 'contains' and 'endswith' cannot be bounded by this endpoint and can take the server down. A search must be narrowed by `dataset` or `uniqueid` unless you give the complete filename. `uniqueid` is a 2MASS scan id disambiguating a filename that occurs in more than one place, and requires dataset='2mass'. `dataset` narrows the search and accepts either a dataset name (2mass, galex, sdss, wise) or the dotted dataset.release form (2mass.allsky); give the dotted form to restrict to one release. Nearly every search needs a `dataset` plus at least 16 characters of the filename — the endpoint matches on a prefix and loads every match into memory, so broader searches are refused. A limit is always applied (default 1000) and reported back as limit_applied."""
     return filename_search_impl(
         filename=filename,
         matching=matching,

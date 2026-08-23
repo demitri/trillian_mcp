@@ -140,10 +140,18 @@ the tool that hits it, with an explanation, rather than surfacing as a bare
   work, so `filename_search` does not offer `matching="contains"` or
   `"endswith"` at all — neither can be anchored, so the endpoint examines every
   indexed file and materializes every match, which stays true even inside a
-  single multi-million-row dataset. `startswith` and exact-filename searches
-  are accepted when narrowed to a dataset (or a `uniqueid`) with enough of the
-  name to be selective. Restoring the other modes needs a `LIMIT` in the
-  endpoint's own query.
+  single multi-million-row dataset. What remains is prefix matching (the
+  endpoint's default, so omitting `matching` is *not* an exact match), admitted
+  only with a `dataset` and at least 16 characters of the name. That length is
+  a heuristic and cannot be made sound — a long shared family prefix still
+  matches a whole survey — so treat this endpoint as a standing availability
+  risk until it limits its own query.
+- **`filename-search` ignores a `release` parameter.** It derives the release
+  only by splitting the `dataset` value, so `dataset=galex&release=gr6`
+  searches every GALEX release. `filename_search` sends the dotted
+  `dataset=galex.gr6` form for that reason.
+- **`filename-search` errors on a `uniqueid` with no `dataset`**, and
+  implements the lookup for 2MASS only. Both are checked before the request.
 - **`images-containing-point` silently clamps** any `limit` above 5000. The
   tool refuses a larger one rather than let the caller believe it got what it
   asked for.

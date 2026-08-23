@@ -209,7 +209,7 @@
         "properties": {
           "filename": {
             "type": "string",
-            "description": "Filename or filename fragment (minimum 4 characters)"
+            "description": "Filename or filename prefix. The endpoint matches on a prefix whether or not `matching` is given, so at least 16 characters are required unless the search carries a 2MASS `uniqueid`."
           },
           "matching": {
             "type": "string",
@@ -220,11 +220,11 @@
           },
           "uniqueid": {
             "type": "string",
-            "description": "Disambiguator for a filename that occurs in more than one place (e.g. a 2MASS scan id)"
+            "description": "2MASS scan id disambiguating a filename that occurs in more than one place; requires dataset='2mass' (implemented for 2MASS only)."
           },
           "dataset": {
             "type": "string",
-            "description": "Dataset short name (2mass, galex, sdss, wise) or dotted dataset.release (e.g. 2mass.allsky)"
+            "description": "Dataset short name (2mass, galex, sdss, wise) or dotted dataset.release (e.g. 2mass.allsky). Required for nearly every search."
           },
           "limit": {
             "type": "integer",

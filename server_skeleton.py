@@ -65,13 +65,14 @@ DEFAULT_FILENAME_SEARCH_LIMIT = 1000
 # `contains` and `endswith` cannot be anchored: every row must be examined and
 # every match materialized. They are refused outright.
 #
-# `startswith` and an exact filename are bounded by how much of a name is
-# given, so they are admitted when the search is narrowed to one dataset (or
-# one holding) and the prefix is long enough to name a file family rather than
-# a whole archive.
+# Every other search is a prefix search — the endpoint defaults `matching` to
+# "startswith", so omitting it is not an exact match — and a prefix is bounded
+# only by how much of the name it pins down. This length rule is a HEURISTIC
+# and cannot be made sound: a long shared family prefix still matches a whole
+# survey. It is set past the common family prefixes and no further. Treat this
+# endpoint as a standing availability risk until it limits its own query.
 UNBOUNDED_MATCHING_MODES = frozenset({"contains", "endswith"})
-MIN_PREFIX_LENGTH = 8
-WHOLE_FILENAME_MIN_LENGTH = 20
+MIN_PREFIX_LENGTH = 16
 
 
 class ToolErrorCode(str, Enum):
@@ -1205,6 +1206,11 @@ def filename_search(
         params["dataset"] = pieces[0]
         if len(pieces) > 1:
             params["release"] = pieces[1]
+        # ...for validation only. The endpoint never reads a `release`
+        # parameter; it derives the release solely by splitting the `dataset`
+        # value it was sent. Sending the split form would therefore drop the
+        # release restriction and search every release of the dataset, so the
+        # original dotted value goes on the wire (see the `wire` dict below).
 
     applied_limit = DEFAULT_FILENAME_SEARCH_LIMIT if limit is None else int(limit)
     params["limit"] = applied_limit
@@ -1219,7 +1225,11 @@ def filename_search(
     if admission_error:
         return admission_error
 
-    result = _request("/astro/data/filename-search", params)
+    wire = {key: value for key, value in params.items() if key != "release"}
+    if dataset:
+        wire["dataset"] = dataset
+
+    result = _request("/astro/data/filename-search", wire)
     payload = _envelope(result, "/astro/data/filename-search", limit_applied=applied_limit)
     if "error" in payload:
         return payload
@@ -1261,10 +1271,47 @@ CUTOUT_RADIUS_TABLE_KEYS = {"galex.gr6", "galex.gr7", "sdss.dr9", "wise.allwise"
 CUTOUT_REACHABLE = sorted(CUTOUT_RADIUS_TABLE_KEYS - {"2mass.allsky"})
 
 
+class NonFiniteNumber(ValueError):
+    """A JSON argument contained NaN or an infinity."""
+
+
+def _reject_constant(token: str) -> Any:
+    # Python's json module accepts the non-standard literals NaN, Infinity and
+    # -Infinity. They would pass every JSON-schema bound (all comparisons with
+    # NaN are false), then fail to serialize on the way out and surface as a
+    # transport failure that blames the network.
+    raise NonFiniteNumber(token)
+
+
+def _require_finite(value: Any) -> None:
+    """Raise if any number anywhere in a parsed JSON value is not finite."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise NonFiniteNumber(repr(value))
+    if isinstance(value, dict):
+        for item in value.values():
+            _require_finite(item)
+    elif isinstance(value, list):
+        for item in value:
+            _require_finite(item)
+
+
 def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Optional[Dict[str, Any]]]:
     """Parse a JSON-valued tool argument; returns (value, error) with one None."""
     try:
-        return json.loads(text), None
+        value = json.loads(text, parse_constant=_reject_constant)
+        # 1e309 parses to inf without going through parse_constant.
+        _require_finite(value)
+        return value, None
+    except NonFiniteNumber as exc:
+        return None, {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": field,
+            "value": text[:200],
+            "message": (
+                f"`{field}` contains {exc.args[0]}, which is not a finite number. "
+                "JSON has no representation for it and the request could not be sent."
+            ),
+        }
     except (ValueError, TypeError) as exc:
         return None, {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
@@ -1614,21 +1661,28 @@ def fits_header_search(
                             "to compare header values as text."
                         ),
                     }
-                # Chosen by value, not spelling: "nan"/"inf" pass
-                # _is_number_string but int() raises on them, and "1e309"
-                # becomes inf and would be emitted as invalid JSON.
-                number = float(value)
-                if not math.isfinite(number):
-                    return {
-                        "error": ToolErrorCode.INVALID_ARGUMENT.value,
-                        "field": "value",
-                        "value": value,
-                        "message": (
-                            f"{value!r} is not a finite number, so it cannot be compared "
-                            f"with '{value_operator}'."
-                        ),
-                    }
-                clause["value"] = int(number) if number.is_integer() and "." not in value else number
+                # An integer-form string is parsed with int(), not via float():
+                # float("9007199254740993") loses the last digit. Everything
+                # else is a float and must be finite — "nan"/"inf" parse, and
+                # "1e309" becomes inf, which json would emit as `Infinity`
+                # (not valid JSON) and requests then refuses to send, surfacing
+                # as a misleading transport failure.
+                stripped = value.strip()
+                if re.fullmatch(r"[+-]?\d+", stripped):
+                    clause["value"] = int(stripped)
+                else:
+                    number = float(stripped)
+                    if not math.isfinite(number):
+                        return {
+                            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                            "field": "value",
+                            "value": value,
+                            "message": (
+                                f"{value!r} is not a finite number, so it cannot be "
+                                f"compared with '{value_operator}'."
+                            ),
+                        }
+                    clause["value"] = number
             else:
                 clause["value"] = value
             clause["value_operator"] = value_operator
@@ -1821,7 +1875,7 @@ def _filename_search_admission_error(
     Refuse a filename search whose result set is certain to be enormous.
 
     `limit` cannot prevent this: the endpoint materializes every matching row
-    before slicing (see WHOLE_FILENAME_MIN_LENGTH), which is what OOM-killed
+    before slicing (see MIN_PREFIX_LENGTH), which is what OOM-killed
     the server's single worker. This is a mitigation and not a guarantee — a
     search that passes here can still be huge, and the reliable fix is a
     server-side LIMIT — but the shapes that are certainly enormous are refused
@@ -1846,10 +1900,26 @@ def _filename_search_admission_error(
         }
 
     if uniqueid:
-        # Names one holding.
-        return None
-    if matching is None and len(filename) >= WHOLE_FILENAME_MIN_LENGTH:
-        # A complete filename and no wildcard matching: a handful of rows.
+        # Names one holding — but the endpoint reads data["dataset"]
+        # unguarded as soon as a uniqueid is present, so a uniqueid without a
+        # dataset is a 500, and the lookup is implemented for 2MASS only.
+        if not dataset:
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": "dataset",
+                "message": ("`uniqueid` needs a `dataset` as well — the endpoint reads the "
+                            "dataset as soon as a uniqueid is given, and errors without one. "
+                            "Use dataset='2mass' or dataset='2mass.allsky'."),
+            }
+        if dataset.split(".")[0] != "2mass":
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": "uniqueid",
+                "value": uniqueid,
+                "message": (f"`uniqueid` lookup is implemented for 2MASS only, not "
+                            f"'{dataset}'. For other datasets, identify the file by its "
+                            "full filename."),
+            }
         return None
     if dataset and len(filename) >= MIN_PREFIX_LENGTH:
         return None
@@ -1863,9 +1933,9 @@ def _filename_search_admission_error(
             + " — is too broad for an endpoint that loads every matching row into "
             "memory before any limit is applied; it has taken the server down before. "
             f"Give a `dataset` (e.g. '2mass.allsky') together with at least "
-            f"{MIN_PREFIX_LENGTH} characters of the filename, or a `uniqueid`, or the "
-            f"complete filename ({WHOLE_FILENAME_MIN_LENGTH}+ characters) with no "
-            "`matching` mode."
+            f"{MIN_PREFIX_LENGTH} characters of the filename — the endpoint matches on "
+            "a prefix whether or not `matching` is given — or a `dataset` and a "
+            "2MASS `uniqueid`."
         ),
     }
 
