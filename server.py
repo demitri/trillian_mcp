@@ -81,11 +81,19 @@ def file_cone_search(
 @mcp.tool()
 def filename_search(
     filename: str,
-    path: str | None = None,
+    matching: str | None = None,
+    uniqueid: str | None = None,
+    dataset: str | None = None,
     limit: int | None = None,
 ) -> dict:
-    """Search for files by filename fragment."""
-    return filename_search_impl(filename=filename, path=path, limit=limit)
+    """Search the file index by filename. `matching` selects how `filename` is compared: startswith, contains, or endswith (the server's default is an exact-ish match). `uniqueid` disambiguates a filename that occurs in more than one place (e.g. a 2MASS scan id). `dataset` narrows the search and accepts either a dataset name (2mass, galex, sdss, wise) or the dotted dataset.release form (2mass.allsky). Broad searches are expensive: a limit is always applied (default 1000) and reported back as limit_applied."""
+    return filename_search_impl(
+        filename=filename,
+        matching=matching,
+        uniqueid=uniqueid,
+        dataset=dataset,
+        limit=limit,
+    )
 
 
 if __name__ == "__main__":

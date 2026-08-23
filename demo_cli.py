@@ -52,7 +52,9 @@ def main() -> None:
 
     filename_cmd = subparsers.add_parser("filename-search")
     filename_cmd.add_argument("--filename", required=True)
-    filename_cmd.add_argument("--path")
+    filename_cmd.add_argument("--matching", choices=["startswith", "contains", "endswith"])
+    filename_cmd.add_argument("--uniqueid")
+    filename_cmd.add_argument("--dataset", help="2mass | galex | sdss | wise, or dotted dataset.release")
     filename_cmd.add_argument("--limit", type=int)
 
     args = parser.parse_args()
@@ -74,7 +76,13 @@ def main() -> None:
             filename_filter=args.filename_filter,
         )
     elif args.command == "filename-search":
-        result = filename_search(args.filename, path=args.path, limit=args.limit)
+        result = filename_search(
+            args.filename,
+            matching=args.matching,
+            uniqueid=args.uniqueid,
+            dataset=args.dataset,
+            limit=args.limit,
+        )
     else:
         raise SystemExit(f"Unknown command: {args.command}")
 

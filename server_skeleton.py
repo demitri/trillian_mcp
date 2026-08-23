@@ -39,6 +39,12 @@ CATALOG_CONE_MAX_RADIUS_ARCSEC = 3600.0
 DEFAULT_TWOMASS_COLUMNS = "ra,dec,designation,j_m,h_m,k_m,ph_qual"
 DEFAULT_GAIA_COLUMNS = "source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag"
 
+# The filename-search endpoint reads its whole result set into memory before
+# limiting it; broad prefix searches have OOM-killed the server's single worker.
+# Every filename search therefore carries a limit, and the applied value is
+# reported back to the caller (never a silent truncation).
+DEFAULT_FILENAME_SEARCH_LIMIT = 1000
+
 
 class AmbiguousUnitError(ValueError):
     def __init__(self, field: str, value: str, question: str) -> None:
@@ -344,19 +350,71 @@ def file_cone_search(
     return {"status": result.status, "data": result.data}
 
 
-def filename_search(filename: str, path: Optional[str] = None, limit: Optional[int] = None) -> Dict[str, Any]:
+def filename_search(
+    filename: str,
+    matching: Optional[str] = None,
+    uniqueid: Optional[str] = None,
+    dataset: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Search the file index by filename.
+
+    The server's request schema is ``additionalProperties: false``; the only
+    parameters it accepts are ``filename``, ``matching``, ``uniqueid``,
+    ``dataset``, ``release`` and ``limit``. (A ``path`` argument was exposed
+    here previously; the server has no such parameter, so every call carrying
+    it failed schema validation. It is gone rather than silently dropped —
+    ``uniqueid`` is the parameter that actually disambiguates a filename that
+    occurs in more than one place.)
+
+    ``dataset`` accepts either a dataset short name (``2mass``) or the dotted
+    dataset.release form (``2mass.allsky``); the server splits the dotted form
+    into its ``dataset``/``release`` parameters, and that split is mirrored
+    here so client-side validation sees exactly what the server will.
+
+    A ``limit`` is always sent (default ``DEFAULT_FILENAME_SEARCH_LIMIT``).
+    The server fetches the full result set into memory before applying a limit
+    and has been OOM-killed by broad prefix searches, so an unbounded search is
+    not offered. The applied limit is reported back in ``limit_applied`` and a
+    result set that reaches it is flagged ``truncated`` — the cap is visible to
+    the caller, never a silent truncation.
+    """
     params: Dict[str, Any] = {"filename": filename}
-    if path:
-        params["path"] = path
-    if limit:
-        params["limit"] = int(limit)
+
+    if matching:
+        params["matching"] = matching
+    if uniqueid:
+        params["uniqueid"] = uniqueid
+    if dataset:
+        # mirror the server's own splitting of "dataset.release" (see
+        # FilenameSearchResource.coerce_datatypes)
+        pieces = dataset.split(".")
+        params["dataset"] = pieces[0]
+        if len(pieces) > 1:
+            params["release"] = pieces[1]
+
+    applied_limit = DEFAULT_FILENAME_SEARCH_LIMIT if limit is None else int(limit)
+    params["limit"] = applied_limit
 
     validation_error = _validate("files/filename_search_request.json", params)
     if validation_error:
         return validation_error
 
     result = _request("/astro/data/filename-search", params)
-    return {"status": result.status, "data": result.data}
+    payload: Dict[str, Any] = {
+        "status": result.status,
+        "data": result.data,
+        "limit_applied": applied_limit,
+    }
+    if isinstance(result.data, list) and len(result.data) >= applied_limit:
+        payload["truncated"] = True
+        payload["note"] = (
+            f"Exactly {applied_limit} records were returned, which is the requested "
+            "limit: there are probably more matches. Narrow the filename or raise "
+            "`limit` (large limits are slow and memory-hungry on the server)."
+        )
+    return payload
 
 
 def main() -> None:
