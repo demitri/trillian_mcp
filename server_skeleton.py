@@ -121,6 +121,24 @@ class ToolErrorCode(str, Enum):
     SERVER_SCHEMA_DEFECT = "server_schema_defect"
 
 
+class ConstraintSource(str, Enum):
+    """
+    Why a request was refused — which is not the same question as what was
+    wrong with it, and the difference changes what the caller should do.
+
+    Refusals kept being written as though every bound came from the server,
+    which misinforms the caller and, when the server has no such rule, is
+    simply false. Every refusal that cites a limit names its source.
+    """
+
+    #: the server rejects this outright (its schema, or an error it would raise)
+    SERVER = "server_constraint"
+    #: the value cannot be represented or transmitted as written
+    REPRESENTATION = "representation_limit"
+    #: this service's own bound — the server might accept it, we do not send it
+    CLIENT_POLICY = "client_policy"
+
+
 class AngleParseError(ValueError):
     """
     An angle argument could not be interpreted at all.
@@ -1288,10 +1306,17 @@ class NonFiniteNumber(ValueError):
     """A JSON argument contained NaN or an infinity."""
 
 
-# Python refuses to convert integer strings beyond this many digits, and no
-# real header value needs them. Bounded here so the refusal is a named error
-# rather than an uncaught ValueError from int().
+# This service's own bound on a numeric literal, not a server or language
+# rule: a 65-digit integer converts exactly, and Python's own refusal to
+# convert integer strings starts several thousand digits higher. It is set
+# where a longer value is far more likely to be a mistake or an attempt to
+# make the parser work hard than a real header comparison, and refusals that
+# cite it say so.
 MAX_NUMERIC_LITERAL_LENGTH = 64
+
+# Likewise ours: the server formats the scan number with a minimum width and
+# would accept any of these.
+MAX_SCAN_DIGITS = 9
 
 # json.loads recurses once per nesting level, so a few thousand brackets is a
 # RecursionError. That is a property of the input, not a bug, and it is
@@ -1375,10 +1400,10 @@ def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Opt
         return None, {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
             "field": field,
+            "constraint": ConstraintSource.CLIENT_POLICY.value,
             "message": (
-                f"`{field}` is {len(text)} characters; the limit is "
-                f"{MAX_JSON_ARGUMENT_LENGTH}. Nothing this service sends needs to be "
-                "that large."
+                f"`{field}` is {len(text)} characters; this service sends at most "
+                f"{MAX_JSON_ARGUMENT_LENGTH}. Nothing it sends needs to be that large."
             ),
         }
     try:
@@ -1390,10 +1415,11 @@ def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Opt
         return None, {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
             "field": field,
+            "constraint": ConstraintSource.CLIENT_POLICY.value,
             "message": (
-                f"`{field}` contains a number of {len(exc.args[0])} characters; the limit "
-                f"is {MAX_NUMERIC_LITERAL_LENGTH}. A literal that long does not survive "
-                "conversion as the number written."
+                f"`{field}` contains a number of {len(exc.args[0])} characters; this "
+                f"service sends at most {MAX_NUMERIC_LITERAL_LENGTH}. The server has no "
+                "such rule."
             ),
         }
     except RecursionError:
@@ -1407,6 +1433,7 @@ def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Opt
     except NonFiniteNumber as exc:
         return None, {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "constraint": ConstraintSource.REPRESENTATION.value,
             "field": field,
             "value": text[:200],
             "message": (
@@ -1774,11 +1801,15 @@ def fits_header_search(
                 if len(stripped) > MAX_NUMERIC_LITERAL_LENGTH:
                     return {
                         "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                        "constraint": ConstraintSource.CLIENT_POLICY.value,
                         "field": "value",
                         "value": value[:100],
                         "message": (
-                            f"A numeric value may be at most {MAX_NUMERIC_LITERAL_LENGTH} "
-                            f"characters; this one is {len(stripped)}."
+                            f"This service sends numeric values of at most "
+                            f"{MAX_NUMERIC_LITERAL_LENGTH} characters; this one is "
+                            f"{len(stripped)}. The server has no such rule — a value this "
+                            "long is far more likely to be a mistake than a header "
+                            "comparison."
                         ),
                     }
                 if re.fullmatch(r"[+-]?[0-9]+", stripped):
@@ -1788,6 +1819,7 @@ def fits_header_search(
                     if _underflowed_to_zero(stripped, number):
                         return {
                             "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                            "constraint": ConstraintSource.REPRESENTATION.value,
                             "field": "value",
                             "value": value,
                             "message": (
@@ -1801,6 +1833,7 @@ def fits_header_search(
                             "error": ToolErrorCode.INVALID_ARGUMENT.value,
                             "field": "value",
                             "value": value,
+                            "constraint": ConstraintSource.REPRESENTATION.value,
                             "message": (
                                 f"{value!r} is not a finite number, so it cannot be "
                                 f"compared with '{value_operator}'."
@@ -2022,18 +2055,31 @@ def _twomass_uniqueid_error(uniqueid: str) -> Optional[Dict[str, Any]]:
             problem = f"'{date}' is not an 8-digit yyyymmdd date"
         elif hemisphere not in ("n", "s"):
             problem = f"'{hemisphere}' is not a hemisphere ('n' or 's')"
-        elif not re.fullmatch(r"[0-9]{1,9}", scan):
-            # The server int()s this and formats it with a MINIMUM width, so a
-            # wide scan number is fine; the bound exists only to keep the
-            # conversion cheap, not to impose an archive rule this client has
-            # no basis for.
-            problem = f"'{scan}' is not a scan number (up to 9 ASCII digits)"
+        elif not re.fullmatch(r"[0-9]+", scan):
+            problem = f"'{scan}' is not a scan number (ASCII digits)"
+        elif len(scan) > MAX_SCAN_DIGITS:
+            # The server would convert this happily — it int()s the value and
+            # formats it with a MINIMUM width. This bound is ours, and is
+            # reported as ours.
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value,
+                "field": "uniqueid",
+                "value": uniqueid,
+                "message": (
+                    f"The scan number in {uniqueid!r} is {len(scan)} digits. The server "
+                    f"would accept it; this service declines to send more than "
+                    f"{MAX_SCAN_DIGITS}, as no 2MASS scan number is remotely that large "
+                    "and it is far more likely to be a mistake."
+                ),
+            }
     if problem is None:
         return None
     return {
         "error": ToolErrorCode.INVALID_ARGUMENT.value,
         "field": "uniqueid",
         "value": uniqueid,
+        "constraint": ConstraintSource.SERVER.value,
         "message": (
             f"A 2MASS uniqueid is yyyymmdd.hemisphere.scan, e.g. '19980420.n.55'; "
             f"{uniqueid!r} is not ({problem}). The endpoint does not check this and "

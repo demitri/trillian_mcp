@@ -441,6 +441,25 @@ def offline_invalid(r: Results) -> None:
                    server_skeleton.filename_search("aJ_asky_980420n_s055", uniqueid="980420n",
                                                    dataset="2mass"),
                    ToolErrorCode.INVALID_ARGUMENT)
+        r.check("a client-policy refusal says the limit is ours, not the server's",
+                server_skeleton.fits_header_search(value="9" * 5000,
+                                                   value_operator="greater than")
+                .get("constraint") == server_skeleton.ConstraintSource.CLIENT_POLICY.value,
+                "client-imposed bounds must not be attributed to the server")
+        r.check("a representation refusal is labelled as one",
+                server_skeleton.fits_header_search(value="1e-4000",
+                                                   value_operator="greater than")
+                .get("constraint") == server_skeleton.ConstraintSource.REPRESENTATION.value,
+                "unrepresentable values are neither a server rule nor a client policy")
+        r.check("a server-rule refusal is labelled as one",
+                server_skeleton.filename_search("aJ_asky_980420n_s055", dataset="2mass",
+                                                uniqueid="nonsense")
+                .get("constraint") == server_skeleton.ConstraintSource.SERVER.value,
+                "a real server constraint should say so")
+        r.error_is("filename search: a scan number beyond the client bound refused",
+                   server_skeleton.filename_search("aJ_asky_980420n_s055", dataset="2mass",
+                                                   uniqueid="19980420.n." + "1" * 10),
+                   ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("header search: a huge numeric literal refused before int() raises",
                    server_skeleton.fits_header_search(value="9" * 5000,
                                                       value_operator="greater than"),
