@@ -9,7 +9,10 @@ Two suites:
   query parameters, body) and one or more with invalid arguments (asserting the
   structured error). The HTTP layer is swapped for a recorder, so these tests
   cover exactly the part that is ours: argument parsing, client-side bounds,
-  schema validation and the shape of what goes on the wire.
+  schema validation and the shape of what goes on the wire. A separate `wire`
+  suite drives the real HTTP layer against a stub server bound to localhost,
+  since replacing `_http` leaves URL construction, query encoding and the POST
+  content type untested — and two of this branch's bugs lived exactly there.
 
 * **Live** — run only if the server named by TRILLIAN_BASE_URL answers, and
   skipped with a message otherwise. Deliberately gentle: tiny radii, explicit
@@ -773,6 +776,102 @@ def offline_invalid(r: Results) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Wire: the real HTTP layer, against a stub server on localhost
+#
+# Every other offline check replaces server_skeleton._http, so nothing
+# exercises the layer itself: URL construction, query encoding, the POST
+# content type, and JSON decoding. Two bugs in this branch lived exactly
+# there (list parameters emitted as repeated keys, a region that has to be a
+# JSON string), so it gets its own suite. No network: the stub binds to
+# 127.0.0.1 and the tools are pointed at it.
+# ---------------------------------------------------------------------------
+
+def wire(r: Results) -> None:
+    import http.server
+    import threading
+    import urllib.parse
+
+    received: List[Dict[str, Any]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def _send(self, code: int, payload: Any) -> None:
+            body = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlparse(self.path)
+            received.append({"method": "GET", "path": parsed.path,
+                             "query": urllib.parse.parse_qs(parsed.query)})
+            if parsed.path == "/registry":
+                self._send(200, FAKE_REGISTRY)
+            elif parsed.path == "/missing-route":
+                self._send(404, {"title": "404 Not Found"})
+            else:
+                self._send(200, [{"ok": True}])
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", 0))
+            received.append({"method": "POST",
+                             "path": urllib.parse.urlparse(self.path).path,
+                             "content_type": self.headers.get("Content-Type"),
+                             "body": json.loads(self.rfile.read(length))})
+            self._send(200, [{"ok": True}])
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    original_base, original_cache = server_skeleton.TRILLIAN_BASE_URL, dict(
+        server_skeleton._REGISTRY_CACHE)
+    server_skeleton.TRILLIAN_BASE_URL = base
+    server_skeleton._REGISTRY_CACHE.clear()
+    try:
+        server_skeleton.two_mass_cone_search(ra="288.477966", dec="-23.343443",
+                                             radius="9 arcsec")
+        r.equal("wire: columns arrive as ONE comma-separated parameter, not repeated keys",
+                received[-1]["query"]["columns"],
+                [server_skeleton.DEFAULT_TWOMASS_COLUMNS])
+
+        server_skeleton.file_cone_search(ra="99d", dec="86d", radius='350"',
+                                         datasets="galex.gr6,wise.allwise")
+        r.equal("wire: datasets arrive as one parameter (repeated keys break the endpoint)",
+                received[-1]["query"]["datasets"], ["galex.gr6,wise.allwise"])
+
+        server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits",
+                                        dataset="2mass.allsky", limit=5)
+        r.equal("wire: the dotted dataset survives URL encoding",
+                received[-1]["query"]["dataset"], ["2mass.allsky"])
+        r.check("wire: no release parameter is sent",
+                "release" not in received[-1]["query"], received[-1]["query"])
+
+        server_skeleton.images_in_polygon("[[83.5,22.0],[83.7,22.0],[83.7,22.2]]", limit=25)
+        r.equal("wire: a POST body is sent as application/json",
+                received[-1]["content_type"], "application/json")
+        r.equal("wire: the polygon arrives as JSON, not a string",
+                received[-1]["body"]["polygon"], [[83.5, 22.0], [83.7, 22.0], [83.7, 22.2]])
+
+        server_skeleton.galex_gasc_region_query("[[10,10],[10,11],[11,11]]")
+        r.equal("wire: the GALEX region arrives as a JSON string the endpoint can json.loads",
+                json.loads(received[-1]["query"]["region"][0]),
+                [[10, 10], [10, 11], [11, 11]])
+
+        result = server_skeleton.list_datasets()
+        r.equal("wire: a real JSON response decodes", result.get("status"), 200)
+    finally:
+        server.shutdown()
+        server_skeleton.TRILLIAN_BASE_URL = original_base
+        server_skeleton._REGISTRY_CACHE.clear()
+        server_skeleton._REGISTRY_CACHE.update(original_cache)
+
+
+# ---------------------------------------------------------------------------
 # Consistency: the three places a tool has to be listed must agree
 #
 # A tool exists in three places — the @tool-decorated implementation, the
@@ -944,6 +1043,7 @@ def main(argv: List[str]) -> int:
     r = Results()
     offline_valid(r)
     offline_invalid(r)
+    wire(r)
     consistency(r)
     print(f"Offline checks: {r.passed} passed, {len(r.failures)} failed")
     for failure in r.failures:
