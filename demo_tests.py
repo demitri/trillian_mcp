@@ -435,6 +435,21 @@ def offline_invalid(r: Results) -> None:
         r.error_is("filename search: a compression extension does not count either",
                    server_skeleton.filename_search("aJ_asky_980420n.gz", dataset="2mass"),
                    ToolErrorCode.INVALID_ARGUMENT)
+        # Which source, not merely that one is named: the server accepts a
+        # malformed date or hemisphere and quietly matches nothing, so those
+        # refusals are ours, while a wrong part count or a non-numeric scan
+        # really would be a server error.
+        for value, source in [
+            ("abcdefgh.x.55", server_skeleton.ConstraintSource.CLIENT_POLICY),
+            ("19980420.q.55", server_skeleton.ConstraintSource.CLIENT_POLICY),
+            ("19980420.n." + "1" * 10, server_skeleton.ConstraintSource.CLIENT_POLICY),
+            ("nonsense", server_skeleton.ConstraintSource.SERVER),
+            ("19980420.n.x", server_skeleton.ConstraintSource.SERVER),
+        ]:
+            r.equal(f"uniqueid {value!r} is refused as {source.value}",
+                    server_skeleton.filename_search("aJ_asky_980420n_s055", dataset="2mass",
+                                                    uniqueid=value).get("constraint"),
+                    source.value)
         r.error_is("filename search: malformed 2MASS uniqueid refused (endpoint would 500)",
                    server_skeleton.filename_search("aJ_asky_980420n_s055", uniqueid="980420n",
                                                    dataset="2mass"),
