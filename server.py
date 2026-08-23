@@ -18,12 +18,39 @@ from server_skeleton import (
     filename_search as filename_search_impl,
     gaia_edr3_cone_search as gaia_edr3_cone_search_impl,
     gaia_edr3_lookup as gaia_edr3_lookup_impl,
+    get_catalog_columns as get_catalog_columns_impl,
+    list_datasets as list_datasets_impl,
+    resolve_scidd as resolve_scidd_impl,
     two_mass_cone_search as two_mass_cone_search_impl,
     two_mass_lookup as two_mass_lookup_impl,
 )
 
 
 mcp = FastMCP("Trillian MCP Service")
+
+
+# ---------------------------------------------------------------------------
+# SciDD 1.0 — these three need a server running the `scidd-1.0-alignment`
+# branch (set TRILLIAN_BASE_URL). Against api.trillianverse.org they return a
+# structured endpoint_unavailable error saying so.
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def resolve_scidd(scidd: str) -> dict:
+    """Resolve a SciDD identifier (e.g. scidd:/astro/data/2mass/allsky/aJ_asky_980420n_s055_0001.fits) to its retrieval URLs, size, checksum, dataset/release and sky position. This is the authoritative way to turn an identifier returned by file_cone_search or filename_search into something downloadable — never construct an archive URL by hand. A null sha256 is expected for much of the archive and comes with a note explaining why."""
+    return resolve_scidd_impl(scidd=scidd)
+
+
+@mcp.tool()
+def list_datasets() -> dict:
+    """List the datasets Trillian knows: their releases (and whether each is frozen), whether their file identifiers need a disambiguator segment, and the catalogs registered for each. Call this before guessing a dataset, release or catalog name."""
+    return list_datasets_impl()
+
+
+@mcp.tool()
+def get_catalog_columns(dataset: str, catalog: str, release: str | None = None) -> dict:
+    """List a catalog's column names and types, e.g. get_catalog_columns("gaia", "source", release="edr3") or ("2mass", "psc") or ("wise", "asc") or ("galex", "gasc"). Use this instead of guessing a column name for the `columns` argument of a catalog search."""
+    return get_catalog_columns_impl(dataset=dataset, catalog=catalog, release=release)
 
 
 @mcp.tool()

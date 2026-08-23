@@ -1,6 +1,59 @@
 {
   "tools": [
     {
+      "name": "resolve_scidd",
+      "description": "Resolve a SciDD identifier to its retrieval URLs, size, checksum, dataset/release and sky position. Requires a server running the scidd-1.0-alignment branch (set TRILLIAN_BASE_URL); otherwise returns endpoint_unavailable.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scidd": {
+            "type": "string",
+            "description": "A SciDD, e.g. scidd:/astro/data/gaia/dr2/source/4295806720"
+          }
+        },
+        "required": [
+          "scidd"
+        ]
+      }
+    },
+    {
+      "name": "list_datasets",
+      "description": "List the registered datasets, their releases (with frozen flags and any required file disambiguator), and their catalogs. Requires the scidd-1.0-alignment branch server.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "get_catalog_columns",
+      "description": "List a catalog's column names and types. Use instead of guessing a column name. Requires the scidd-1.0-alignment branch server.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "description": "Dataset short name, e.g. gaia, 2mass, wise, galex"
+          },
+          "catalog": {
+            "type": "string",
+            "description": "Catalog short name, e.g. source, psc, asc, gasc"
+          },
+          "release": {
+            "type": "string",
+            "description": "Optional release; includes that release's release-specific columns"
+          }
+        },
+        "required": [
+          "dataset",
+          "catalog"
+        ]
+      }
+    },
+    {
       "name": "two_mass_cone_search",
       "description": "Cone search the 2MASS All-Sky catalog. Parameters accept astronomer-friendly strings and are normalized by the service.",
       "input_schema": {

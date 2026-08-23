@@ -12,6 +12,9 @@ from server_skeleton import (
     filename_search,
     gaia_edr3_cone_search,
     gaia_edr3_lookup,
+    get_catalog_columns,
+    list_datasets,
+    resolve_scidd,
     two_mass_cone_search,
     two_mass_lookup,
 )
@@ -57,6 +60,16 @@ def main() -> None:
     filename_cmd.add_argument("--dataset", help="2mass | galex | sdss | wise, or dotted dataset.release")
     filename_cmd.add_argument("--limit", type=int)
 
+    resolve_cmd = subparsers.add_parser("resolve-scidd")
+    resolve_cmd.add_argument("--scidd", required=True)
+
+    subparsers.add_parser("list-datasets")
+
+    columns_cmd = subparsers.add_parser("catalog-columns")
+    columns_cmd.add_argument("--dataset", required=True)
+    columns_cmd.add_argument("--catalog", required=True)
+    columns_cmd.add_argument("--release")
+
     args = parser.parse_args()
 
     if args.command == "two-mass-cone-search":
@@ -83,6 +96,12 @@ def main() -> None:
             dataset=args.dataset,
             limit=args.limit,
         )
+    elif args.command == "resolve-scidd":
+        result = resolve_scidd(args.scidd)
+    elif args.command == "list-datasets":
+        result = list_datasets()
+    elif args.command == "catalog-columns":
+        result = get_catalog_columns(args.dataset, args.catalog, release=args.release)
     else:
         raise SystemExit(f"Unknown command: {args.command}")
 

@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import difflib
+import functools
 import json
 import os
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from astropy.coordinates import Angle
@@ -44,6 +47,36 @@ DEFAULT_GAIA_COLUMNS = "source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag"
 # Every filename search therefore carries a limit, and the applied value is
 # reported back to the caller (never a silent truncation).
 DEFAULT_FILENAME_SEARCH_LIMIT = 1000
+
+
+class ToolErrorCode(str, Enum):
+    """
+    The closed set of error codes this service returns to the model.
+
+    Every tool either returns ``{"status": …, "data": …}`` or an object whose
+    ``error`` key is one of these values. They are the vocabulary the model is
+    expected to act on, so they live in one enumerated place rather than being
+    spelled out at each call site.
+    """
+
+    #: the request failed this service's copy of the server's request schema
+    VALIDATION_FAILED = "validation_failed"
+    #: an argument's value is unusable in a way no schema expresses
+    INVALID_ARGUMENT = "invalid_argument"
+    #: a coordinate was given without units and could mean two different places
+    AMBIGUOUS_UNITS = "ambiguous_units"
+    #: the requested cone radius exceeds the catalog maximum
+    RADIUS_TOO_LARGE = "radius_too_large"
+    #: one or more requested columns are not in the catalog
+    UNKNOWN_COLUMN = "unknown_column"
+    #: this server build does not provide the endpoint the tool needs
+    ENDPOINT_UNAVAILABLE = "endpoint_unavailable"
+    #: the HTTP request never produced a response (DNS, TLS, timeout, …)
+    REQUEST_FAILED = "request_failed"
+    #: the server answered with something that is not JSON
+    NON_JSON_RESPONSE = "non_json_response"
+    #: a SciDD 1.0 §7.5 resolution error returned by GET /resolve
+    RESOLUTION_FAILED = "resolution_failed"
 
 
 class AmbiguousUnitError(ValueError):
@@ -166,7 +199,7 @@ def _validate(schema_relative_path: str, data: Dict[str, Any]) -> Optional[Dict[
         validate(instance=data, schema=_load_schema(schema_relative_path))
     except ValidationError as exc:
         return {
-            "error": "validation_failed",
+            "error": ToolErrorCode.VALIDATION_FAILED.value,
             "message": exc.message,
             "path": list(exc.path),
         }
@@ -177,7 +210,7 @@ def _radius_too_large_error(radius_arcsec: float) -> Optional[Dict[str, Any]]:
     '''Return a structured error if the requested cone radius exceeds the catalog maximum, else None.'''
     if radius_arcsec > CATALOG_CONE_MAX_RADIUS_ARCSEC:
         return {
-            "error": "radius_too_large",
+            "error": ToolErrorCode.RADIUS_TOO_LARGE.value,
             "field": "radius",
             "value_arcsec": radius_arcsec,
             "maximum_arcsec": CATALOG_CONE_MAX_RADIUS_ARCSEC,
@@ -190,16 +223,511 @@ def _radius_too_large_error(radius_arcsec: float) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _request(path: str, params: Dict[str, Any]) -> ToolResult:
+class TransportError(Exception):
+    """The HTTP request never produced a response (DNS, TLS, timeout, refused)."""
+
+    def __init__(self, url: str, cause: Exception) -> None:
+        super().__init__(f"{type(cause).__name__}: {cause}")
+        self.url = url
+        self.cause = cause
+
+
+def _http(method: str, path: str, **kwargs: Any) -> ToolResult:
     url = f"{TRILLIAN_BASE_URL}{path}"
-    resp = requests.get(url, params=params, timeout=TRILLIAN_TIMEOUT_S)
+    try:
+        resp = requests.request(method, url, timeout=TRILLIAN_TIMEOUT_S, **kwargs)
+    except requests.RequestException as exc:
+        # Never swallowed: the caller turns this into a request_failed error
+        # naming the URL and the underlying exception.
+        raise TransportError(url, exc) from exc
     try:
         payload = resp.json()
-    except Exception:
-        payload = {"error": "non_json_response", "text": resp.text[:4000]}
+    except ValueError:
+        payload = {"error": ToolErrorCode.NON_JSON_RESPONSE.value, "text": resp.text[:4000]}
     return ToolResult(status=resp.status_code, data=payload)
 
 
+def _request(path: str, params: Dict[str, Any]) -> ToolResult:
+    return _http("GET", path, params=params)
+
+
+def _request_post(path: str, body: Dict[str, Any]) -> ToolResult:
+    # The API's RequireJSON middleware rejects any POST that is not
+    # application/json; `json=` sets that header.
+    return _http("POST", path, json=body)
+
+
+def _transport_error(exc: TransportError) -> Dict[str, Any]:
+    return {
+        "error": ToolErrorCode.REQUEST_FAILED.value,
+        "url": exc.url,
+        "base_url": TRILLIAN_BASE_URL,
+        "message": (
+            f"No response from the Trillian API at {TRILLIAN_BASE_URL}: {exc}. "
+            "The server may be down or unreachable from here; check "
+            "TRILLIAN_BASE_URL. This is a transport failure, not an empty result."
+        ),
+    }
+
+
+def tool(func):
+    """
+    Mark a function as a tool entry point.
+
+    Converts a :class:`TransportError` — and only that — into the structured
+    ``request_failed`` result, so a dead or unreachable server reads as a named
+    failure the model can report instead of an MCP-level traceback. Every other
+    exception propagates: a bug here must not be laundered into a tool result.
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        try:
+            return func(*args, **kwargs)
+        except TransportError as exc:
+            return _transport_error(exc)
+
+    return wrapper
+
+
+# Endpoints that exist only on the server's `scidd-1.0-alignment` branch and
+# are absent from the deployed api.trillianverse.org. Reaching one of these on
+# a server that does not have it yields a plain Falcon 404 (no `error` key),
+# which is how _endpoint_unavailable tells "this build lacks the route" apart
+# from the endpoint's own not_found answer.
+BRANCH_ONLY_ENDPOINTS = {
+    "/resolve": "scidd-1.0-alignment",
+    "/registry": "scidd-1.0-alignment",
+}
+
+
+def _endpoint_unavailable(result: ToolResult, path: str) -> Optional[Dict[str, Any]]:
+    """
+    Return a structured error if `result` is this server saying it has no such
+    route, else None.
+
+    A route the server does not know produces Falcon's own 404/405 body, which
+    never carries an `error` key; every Trillian endpoint that answers 404 as a
+    *result* (no such holding, no such record) returns one. That is the
+    discriminator — the alternative, treating any 404 as "endpoint missing",
+    would report a genuine "not found" as a misconfiguration.
+    """
+    if result.status not in (404, 405):
+        return None
+    if isinstance(result.data, dict) and "error" in result.data:
+        return None
+    branch = BRANCH_ONLY_ENDPOINTS.get(path)
+    message = (
+        f"The Trillian server at {TRILLIAN_BASE_URL} does not provide "
+        f"{path} (HTTP {result.status})."
+    )
+    if branch:
+        message += (
+            f" This endpoint currently exists only on the server's `{branch}` branch, "
+            "which is not what api.trillianverse.org runs. To use it, point "
+            "TRILLIAN_BASE_URL at a server running that branch "
+            "(e.g. TRILLIAN_BASE_URL=http://localhost:8001). Tell the user this "
+            "rather than trying a different tool as a substitute."
+        )
+    else:
+        message += " Check TRILLIAN_BASE_URL and the server version."
+    return {
+        "error": ToolErrorCode.ENDPOINT_UNAVAILABLE.value,
+        "endpoint": path,
+        "base_url": TRILLIAN_BASE_URL,
+        "required_server_branch": branch,
+        "message": message,
+    }
+
+
+# ----------------------------------------------------------------------------
+# Column discovery and validation
+#
+# Guessing a column name is the single most common way a model's catalog query
+# fails, and the server's answer to a bad column is a JSON-schema enum
+# violation listing every legal column — up to 298 of them for WISE. These
+# helpers pre-check the columns and answer with the wrong names, close
+# suggestions, and a pointer to the tool that lists the real ones.
+# ----------------------------------------------------------------------------
+
+def _column_enum_from_schema(schema: Dict[str, Any]) -> Optional[List[str]]:
+    """
+    Return the set of legal column names a Trillian request schema allows, or
+    None if the schema does not constrain `columns` by enumeration.
+
+    The schemas spell `columns` three different ways (a bare string enum, an
+    array of enums, or a `oneOf` over both), so the enum is collected by walking
+    the `columns` subschema rather than by assuming one shape.
+    """
+    columns_schema = schema.get("properties", {}).get("columns")
+    if columns_schema is None:
+        return None
+
+    found: List[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            enum = node.get("enum")
+            if isinstance(enum, list):
+                found.extend(str(x) for x in enum)
+            for key in ("oneOf", "anyOf", "allOf", "items"):
+                if key in node:
+                    walk(node[key])
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(columns_schema)
+    if not found:
+        return None
+    # preserve first-seen order, drop duplicates from the repeated oneOf branches
+    seen = set()
+    ordered = []
+    for name in found:
+        if name not in seen:
+            seen.add(name)
+            ordered.append(name)
+    return ordered
+
+
+def _unknown_columns_error(
+    schema_relative_path: str,
+    columns: List[str],
+    catalog: str,
+    discovery_hint: str,
+) -> Optional[Dict[str, Any]]:
+    """
+    Return an actionable `unknown_column` error naming only the offending
+    columns, or None if every requested column is legal (or the schema does not
+    enumerate them).
+    """
+    legal = _column_enum_from_schema(_load_schema(schema_relative_path))
+    if legal is None:
+        return None
+    legal_set = set(legal)
+    unknown = [name for name in columns if name not in legal_set]
+    if not unknown:
+        return None
+
+    suggestions = {}
+    for name in unknown:
+        close = difflib.get_close_matches(name, legal, n=3, cutoff=0.6)
+        if close:
+            suggestions[name] = close
+
+    return {
+        "error": ToolErrorCode.UNKNOWN_COLUMN.value,
+        "catalog": catalog,
+        "unknown_columns": unknown,
+        "did_you_mean": suggestions,
+        "column_count": len(legal),
+        "message": (
+            f"{', '.join(repr(name) for name in unknown)} "
+            f"{'is not a column' if len(unknown) == 1 else 'are not columns'} of {catalog}. "
+            + (f"Closest matches: {suggestions}. " if suggestions else "")
+            + f"{discovery_hint} Do not retry with another guess."
+        ),
+    }
+
+
+# ----------------------------------------------------------------------------
+# SciDD 1.0 (branch-only endpoints: GET /resolve, GET /registry)
+# ----------------------------------------------------------------------------
+
+# The §7.5 closed enum of resolution-error codes (plus the server's
+# `not_implemented` capability statement), each mapped to what the model should
+# do about it. The server sends {"error": <code>, "detail": <text>}; the code
+# alone does not tell a model whether to retry, ask the user, or stop.
+SCIDD_ERROR_GUIDANCE = {
+    "invalid_scidd": (
+        "The identifier is not a well-formed SciDD. Do not re-encode and retry blindly; "
+        "show the user the detail. A literal '+' in the identifier must be percent-encoded "
+        "as %2B."
+    ),
+    "not_found": (
+        "The identifier is well-formed but names no holding or record on this server. "
+        "This is a definitive answer, not a transient failure — do not retry."
+    ),
+    "unknown_domain": "The domain segment is not registered with this resolver. Use list_datasets to see what is.",
+    "unknown_dataset": "The dataset is not registered with this resolver. Use list_datasets to see what is.",
+    "unknown_release": "That release is not registered for this dataset. Use list_datasets to see the registered releases.",
+    "unknown_catalog": "That catalog is not registered for this dataset/release. Use list_datasets to see the registered catalogs.",
+    "unknown_column": (
+        "A column named in the identifier's query is not registered for the catalog. "
+        "Use get_catalog_columns to get the real column names."
+    ),
+    "missing_disambiguator": (
+        "This dataset's files need a disambiguator segment (2MASS files need a `scan`, "
+        "of the form yyyymmdd.hemisphere.scan-number). Ask the user for it or find it "
+        "with filename_search rather than inventing one."
+    ),
+    "unexpected_disambiguator": "This dataset declares no disambiguator; remove the extra segment.",
+    "predicate_type_mismatch": (
+        "A query predicate does not match its column's registered type (ranges are numeric-only; "
+        "quote a numeric-looking value to compare it as a string). Check the types with "
+        "get_catalog_columns."
+    ),
+    "ambiguous": (
+        "The identifier matches more than one holding on this server — a known data-curation "
+        "problem for some GALEX and SDSS releases, not a mistake in the identifier. There is no "
+        "correct single answer to return; report this to the user."
+    ),
+    "mutable_target": (
+        "Search identifiers are only valid against frozen releases, and this release is not frozen."
+    ),
+    "not_implemented": (
+        "This resolver does not implement search-form SciDDs yet. The identifier is valid; the "
+        "capability is absent. Do not rephrase and retry — use a catalog query tool instead."
+    ),
+}
+
+
+def _resolution_error(result: ToolResult) -> Dict[str, Any]:
+    """Turn the server's {"error": code, "detail": …} envelope into a tool error."""
+    code = result.data.get("error")
+    detail = result.data.get("detail")
+    guidance = SCIDD_ERROR_GUIDANCE.get(code)
+    if guidance is None:
+        # An unrecognized code is reported as such rather than flattened into a
+        # generic failure: a new server error code must be visible, not absorbed.
+        guidance = (
+            f"'{code}' is a resolution error code this client does not know about "
+            "(the server may be newer than this MCP service). Report the detail verbatim."
+        )
+    return {
+        "error": ToolErrorCode.RESOLUTION_FAILED.value,
+        "reason": code,
+        "http_status": result.status,
+        "detail": detail,
+        "message": f"{code}: {detail} — {guidance}",
+    }
+
+
+# Process-lifetime cache for GET /registry. The registry is a static artifact
+# the server loads once at start, so one fetch per process is enough. A
+# structural miss (the server has no /registry route) is cached too — it cannot
+# change under a fixed TRILLIAN_BASE_URL. A transport failure is NOT cached:
+# an unreachable server may come back.
+_REGISTRY_CACHE: Dict[str, Any] = {}
+
+
+def _registry() -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """
+    Fetch (once per process) the SciDD registry.
+
+    Returns ``(registry, error)`` — exactly one of which is None.
+    """
+    cache_key = TRILLIAN_BASE_URL
+    if cache_key in _REGISTRY_CACHE:
+        cached = _REGISTRY_CACHE[cache_key]
+        return (None, cached) if "error" in cached else (cached, None)
+
+    result = _request("/registry", {})
+
+    unavailable = _endpoint_unavailable(result, "/registry")
+    if unavailable:
+        _REGISTRY_CACHE[cache_key] = unavailable
+        return None, unavailable
+
+    if result.status != 200:
+        # Not cached: a 5xx is a server condition that may clear.
+        return None, {
+            "error": ToolErrorCode.REQUEST_FAILED.value,
+            "endpoint": "/registry",
+            "http_status": result.status,
+            "data": result.data,
+            "message": f"GET /registry returned HTTP {result.status}.",
+        }
+
+    if not isinstance(result.data, dict) or "datasets" not in result.data:
+        return None, {
+            "error": ToolErrorCode.NON_JSON_RESPONSE.value,
+            "endpoint": "/registry",
+            "message": "GET /registry did not return a registry document (no 'datasets' key).",
+            "data": result.data,
+        }
+
+    _REGISTRY_CACHE[cache_key] = result.data
+    return result.data, None
+
+
+@tool
+def resolve_scidd(scidd: str) -> Dict[str, Any]:
+    """
+    Resolve a SciDD identifier via ``GET /resolve`` (SciDD 1.0 §7).
+
+    Requires a server running the `scidd-1.0-alignment` branch; production
+    api.trillianverse.org has no /resolve route and the tool says so rather
+    than guessing a retrieval URL.
+    """
+    if not scidd or not scidd.strip():
+        return {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": "scidd",
+            "message": "A SciDD identifier is required, e.g. scidd:/astro/data/gaia/dr2/source/4295806720",
+        }
+    scidd = scidd.strip()
+    if len(scidd.encode("utf-8")) > 2048:
+        # The server rejects these outright (spec G8); saying so here costs no
+        # round trip and gives the same answer.
+        return {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": "scidd",
+            "message": "A SciDD may not exceed 2048 octets (SciDD 1.0 G8); this one does.",
+        }
+
+    result = _request("/resolve", {"scidd": scidd})
+
+    unavailable = _endpoint_unavailable(result, "/resolve")
+    if unavailable:
+        return unavailable
+
+    if isinstance(result.data, dict) and "error" in result.data and result.status != 200:
+        return _resolution_error(result)
+
+    if result.status != 200:
+        return {
+            "error": ToolErrorCode.REQUEST_FAILED.value,
+            "endpoint": "/resolve",
+            "http_status": result.status,
+            "data": result.data,
+            "message": f"GET /resolve returned HTTP {result.status} with no resolution-error envelope.",
+        }
+
+    payload: Dict[str, Any] = {"status": result.status, "data": result.data}
+
+    # The §7.3 file result carries `urls` (a list, not a single `url`), a size
+    # in `size`, and an sha256 that is legitimately null with an explanatory
+    # `sha256_note`. Surface that note as a top-level caveat so a model does not
+    # read `"sha256": null` as "this file has no integrity information at all".
+    file_result = result.data.get("result") if isinstance(result.data, dict) else None
+    if isinstance(file_result, dict) and file_result.get("sha256") is None and "sha256_note" in file_result:
+        payload["caveat"] = (
+            "sha256 is null for this holding: " + str(file_result["sha256_note"]) +
+            " The retrieval URLs are unaffected; do not present this as a checksum mismatch."
+        )
+    return payload
+
+
+@tool
+def list_datasets() -> Dict[str, Any]:
+    """
+    Summarize the SciDD registry (``GET /registry``): the datasets, their
+    releases (with frozen flags and any required file disambiguator), and the
+    catalogs registered for each — without the several-hundred-entry column
+    maps, which get_catalog_columns serves on demand.
+    """
+    registry, error = _registry()
+    if error:
+        return error
+
+    datasets = {}
+    for dataset_name, dataset in sorted(registry["datasets"].items()):
+        catalogs = {}
+        for catalog_name, catalog in sorted(dataset.get("catalogs", {}).items()):
+            catalogs[catalog_name] = {
+                "releases": catalog.get("releases", []),
+                "id_column": catalog.get("id_column"),
+                "sort_column": catalog.get("sort_column"),
+                "column_count": len(catalog.get("columns", {})),
+            }
+        datasets[dataset_name] = {
+            "releases": {
+                release_name: {"frozen": bool(release.get("frozen", False))}
+                for release_name, release in sorted(dataset.get("releases", {}).items())
+            },
+            "file_disambiguator": dataset.get("file", {}).get("disambiguator"),
+            "catalogs": catalogs,
+        }
+
+    return {
+        "status": 200,
+        "data": {
+            "registry": registry.get("registry"),
+            "spec": registry.get("spec"),
+            "datasets": datasets,
+            "note": (
+                "Use get_catalog_columns(dataset, catalog) for a catalog's column names and "
+                "types. A dataset listed with a file_disambiguator requires that segment in "
+                "file SciDDs."
+            ),
+        },
+    }
+
+
+@tool
+def get_catalog_columns(dataset: str, catalog: str, release: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Return the registered columns (name -> type) of a catalog, from
+    ``GET /registry``. This is the authoritative answer to "what is that column
+    called?" — the alternative is guessing, and a wrong guess is a 400 from the
+    server carrying a several-hundred-name enum.
+    """
+    registry, error = _registry()
+    if error:
+        return error
+
+    datasets = registry["datasets"]
+    if dataset not in datasets:
+        return {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": "dataset",
+            "value": dataset,
+            "available": sorted(datasets),
+            "message": f"'{dataset}' is not a registered dataset. Registered: {sorted(datasets)}.",
+        }
+
+    catalogs = datasets[dataset].get("catalogs", {})
+    if catalog not in catalogs:
+        return {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": "catalog",
+            "value": catalog,
+            "available": sorted(catalogs),
+            "message": (
+                f"'{catalog}' is not a registered catalog of '{dataset}'. "
+                f"Registered: {sorted(catalogs) or 'none — this dataset registers no catalogs'}."
+            ),
+        }
+
+    entry = catalogs[catalog]
+    columns = dict(entry.get("columns", {}))
+    release_specific = entry.get("release_specific_columns", {})
+
+    if release is not None:
+        if release not in entry.get("releases", []):
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": "release",
+                "value": release,
+                "available": entry.get("releases", []),
+                "message": (
+                    f"Catalog '{dataset}/{catalog}' is not registered for release '{release}'. "
+                    f"Registered releases: {entry.get('releases', [])}."
+                ),
+            }
+        columns.update(release_specific.get(release, {}))
+
+    data: Dict[str, Any] = {
+        "dataset": dataset,
+        "catalog": catalog,
+        "release": release,
+        "id_column": entry.get("id_column"),
+        "sort_column": entry.get("sort_column"),
+        "releases": entry.get("releases", []),
+        "columns": dict(sorted(columns.items())),
+    }
+    if release is None and release_specific:
+        # Do not quietly present the intersection as if it were the whole story.
+        data["note"] = (
+            "These are the columns common to every registered release. Releases "
+            f"{sorted(release_specific)} have additional columns; pass `release` to include them."
+        )
+    return {"status": 200, "data": data}
+
+
+@tool
+@tool
 def two_mass_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] = None) -> Dict[str, Any]:
     if columns is None:
         columns = DEFAULT_TWOMASS_COLUMNS
@@ -208,7 +736,7 @@ def two_mass_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] 
         dec_deg = _parse_dec(dec)
         radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
     except AmbiguousUnitError as exc:
-        return {"error": "ambiguous_units", "field": exc.field, "value": exc.value, "question": exc.question}
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field, "value": exc.value, "question": exc.question}
 
     radius_error = _radius_too_large_error(radius_arcsec)
     if radius_error:
@@ -223,6 +751,16 @@ def two_mass_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] 
     if column_list:
         params["columns"] = column_list
 
+    if column_list:
+        column_error = _unknown_columns_error(
+            "2mass/twomass_query_request.json",
+            column_list,
+            "2MASS All-Sky (psc)",
+            'Call get_catalog_columns("2mass", "psc") for the real names.',
+        )
+        if column_error:
+            return column_error
+
     validation_error = _validate("2mass/twomass_query_request.json", params)
     if validation_error:
         return validation_error
@@ -235,6 +773,7 @@ def two_mass_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] 
     return {"status": result.status, "data": result.data}
 
 
+@tool
 def two_mass_lookup(designation: str, columns: Optional[str] = None) -> Dict[str, Any]:
     # The 2MASS All-Sky release is implied by the endpoint path below
     # (/astro/data/2mass/allsky/...); the designation request schema requires
@@ -244,6 +783,16 @@ def two_mass_lookup(designation: str, columns: Optional[str] = None) -> Dict[str
     column_list = _parse_columns(columns)
     if column_list:
         params["columns"] = column_list
+
+    if column_list:
+        column_error = _unknown_columns_error(
+            "2mass/twomass_designation_request.json",
+            column_list,
+            "2MASS All-Sky (psc)",
+            'Call get_catalog_columns("2mass", "psc") for the real names.',
+        )
+        if column_error:
+            return column_error
 
     validation_error = _validate("2mass/twomass_designation_request.json", params)
     if validation_error:
@@ -258,6 +807,7 @@ def two_mass_lookup(designation: str, columns: Optional[str] = None) -> Dict[str
     return {"status": result.status, "data": result.data}
 
 
+@tool
 def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] = None) -> Dict[str, Any]:
     if columns is None:
         columns = DEFAULT_GAIA_COLUMNS
@@ -266,7 +816,7 @@ def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str]
         dec_deg = _parse_dec(dec)
         radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
     except AmbiguousUnitError as exc:
-        return {"error": "ambiguous_units", "field": exc.field, "value": exc.value, "question": exc.question}
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field, "value": exc.value, "question": exc.question}
 
     radius_error = _radius_too_large_error(radius_arcsec)
     if radius_error:
@@ -281,6 +831,16 @@ def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str]
     if column_list:
         params["columns"] = column_list
 
+    if column_list:
+        column_error = _unknown_columns_error(
+            "gaia/edr3/gaia_edr3_cone_search_request.json",
+            column_list,
+            "Gaia EDR3 (source)",
+            'Call get_catalog_columns("gaia", "source", release="edr3") for the real names.',
+        )
+        if column_error:
+            return column_error
+
     validation_error = _validate("gaia/edr3/gaia_edr3_cone_search_request.json", params)
     if validation_error:
         return validation_error
@@ -293,12 +853,13 @@ def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str]
     return {"status": result.status, "data": result.data}
 
 
+@tool
 def gaia_edr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str, Any]:
     try:
         source_id_int = int(source_id)
     except ValueError:
         return {
-            "error": "validation_failed",
+            "error": ToolErrorCode.VALIDATION_FAILED.value,
             "message": "source_id must be an integer",
             "path": ["source_id"],
         }
@@ -307,6 +868,16 @@ def gaia_edr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str,
     column_list = _parse_columns(columns)
     if column_list:
         request_data["columns"] = column_list
+
+    if column_list:
+        column_error = _unknown_columns_error(
+            "gaia/edr3/gaia_edr3_source_id_request.json",
+            column_list,
+            "Gaia EDR3 (source)",
+            'Call get_catalog_columns("gaia", "source", release="edr3") for the real names.',
+        )
+        if column_error:
+            return column_error
 
     validation_error = _validate("gaia/edr3/gaia_edr3_source_id_request.json", request_data)
     if validation_error:
@@ -321,6 +892,7 @@ def gaia_edr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str,
     return {"status": result.status, "data": result.data}
 
 
+@tool
 def file_cone_search(
     ra: str,
     dec: str,
@@ -332,7 +904,7 @@ def file_cone_search(
         ra_deg = _parse_ra(ra)
         dec_deg = _parse_dec(dec)
     except AmbiguousUnitError as exc:
-        return {"error": "ambiguous_units", "field": exc.field, "value": exc.value, "question": exc.question}
+        return {"error": ToolErrorCode.AMBIGUOUS_UNITS.value, "field": exc.field, "value": exc.value, "question": exc.question}
 
     radius_value = _radius_for_file_cone_search(radius, default_unit=u.deg)
 
@@ -350,6 +922,7 @@ def file_cone_search(
     return {"status": result.status, "data": result.data}
 
 
+@tool
 def filename_search(
     filename: str,
     matching: Optional[str] = None,
