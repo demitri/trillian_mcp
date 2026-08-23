@@ -131,6 +131,18 @@ FAKE_REGISTRY = {
 # ---------------------------------------------------------------------------
 
 def offline_valid(r: Results) -> None:
+    # Pin the coordinate parsing the demos depend on, so tightening unit
+    # detection cannot quietly change what a string means.
+    for text, degrees in [("83.633d", 83.633), ("05h34m32s", 83.6333333),
+                          ("12.5deg", 12.5), ("12 hours", 180.0), ("188.59", 188.59)]:
+        r.check(f"ra {text!r} parses to {degrees}",
+                abs(server_skeleton._parse_ra(text) - degrees) < 1e-4,
+                server_skeleton._parse_ra(text))
+    for text, degrees in [("-23:20:36", -23.3433333), ("+22.0145d", 22.0145), ("22.0145", 22.0145)]:
+        r.check(f"dec {text!r} parses to {degrees}",
+                abs(server_skeleton._parse_dec(text) - degrees) < 1e-4,
+                server_skeleton._parse_dec(text))
+
     with recording() as rec:
         server_skeleton.two_mass_cone_search(ra="288.477966", dec="-23.343443", radius="9 arcsec")
         call = rec.call
@@ -384,6 +396,45 @@ def offline_invalid(r: Results) -> None:
         r.error_is("filename search: too-short filename",
                    server_skeleton.filename_search("abc"),
                    ToolErrorCode.VALIDATION_FAILED)
+        r.error_is("filename search: unanchored short fragment refused (would scan the table)",
+                   server_skeleton.filename_search("sg31", matching="contains"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: empty dataset refused, not dropped",
+                   server_skeleton.filename_search("something.fits", dataset="  "),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: over-dotted dataset refused (server would drop a segment)",
+                   server_skeleton.filename_search("something.fits", dataset="2mass.allsky.extra"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("catalog search: supplied-but-empty columns refused (would become SELECT *)",
+                   server_skeleton.two_mass_cone_search(ra="10d", dec="10d", radius="9 arcsec",
+                                                        columns=" , "),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("uninterpretable ra becomes invalid_argument, not a traceback",
+                   server_skeleton.two_mass_cone_search(ra="over there", dec="10d", radius="9 arcsec"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("uninterpretable radius becomes invalid_argument",
+                   server_skeleton.gaia_dr2_cone_search(ra="10d", dec="10d", radius="wide"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("uninterpretable dec becomes invalid_argument",
+                   server_skeleton.images_containing_point(ra="10d", dec="way over yonder"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("polygon vertex that is not a pair refused",
+                   server_skeleton.images_in_polygon("[[1,1],[2],[3,3]]"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("polygon vertex with three numbers refused",
+                   server_skeleton.images_in_polygon("[[1,1],[2,2,2],[3,3]]"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("polygon vertex off the sky refused",
+                   server_skeleton.images_in_polygon("[[1,1],[2,2],[3,999]]"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("region vertex that is not a pair refused",
+                   server_skeleton.galex_gasc_region_query("[[1,1],[2],[3,3]]"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header_query combined with a simple value refused (value would be dropped)",
+                   server_skeleton.fits_header_search(
+                       header_query='[{"value":"x","value_operator":"is"}]',
+                       value="y", value_operator="is"),
+                   ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("filename search: unknown matching mode",
                    server_skeleton.filename_search("something.fits", matching="fuzzy"),
                    ToolErrorCode.VALIDATION_FAILED)
@@ -522,6 +573,19 @@ def offline_invalid(r: Results) -> None:
         server_skeleton._http = original
     r.error_is("transport failure becomes request_failed", result, ToolErrorCode.REQUEST_FAILED)
 
+    # An HTML error page from a proxy must not be handed back inside a
+    # normal-looking success envelope, for any tool.
+    with recording(status=200, data={"error": ToolErrorCode.NON_JSON_RESPONSE.value,
+                                     "text": "<html>gateway</html>"}):
+        result = server_skeleton.two_mass_cone_search(ra="10d", dec="10d", radius="9 arcsec")
+    r.error_is("catalog search: non-JSON body reported, not wrapped as data", result,
+               ToolErrorCode.NON_JSON_RESPONSE)
+    with recording(status=200, data={"error": ToolErrorCode.NON_JSON_RESPONSE.value,
+                                     "text": "<html>gateway</html>"}):
+        result = server_skeleton.images_in_polygon("[[1,1],[2,2],[3,3]]")
+    r.error_is("polygon search: non-JSON body reported, not wrapped as data", result,
+               ToolErrorCode.NON_JSON_RESPONSE)
+
 
 # ---------------------------------------------------------------------------
 # Consistency: the three places a tool has to be listed must agree
@@ -566,6 +630,9 @@ def consistency(r: Results) -> None:
         actual = set(tool.inputSchema.get("properties", {}))
         r.equal(f"tools.json arguments match the tool signature: {tool.name}",
                 sorted(declared ^ actual), [])
+        r.equal(f"tools.json required arguments match the tool signature: {tool.name}",
+                sorted(schemas[tool.name].get("required", [])),
+                sorted(tool.inputSchema.get("required", [])))
 
 
 # ---------------------------------------------------------------------------

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import difflib
 import functools
+import re
 import json
 import os
 from dataclasses import dataclass
@@ -42,11 +43,20 @@ CATALOG_CONE_MAX_RADIUS_ARCSEC = 3600.0
 DEFAULT_TWOMASS_COLUMNS = "ra,dec,designation,j_m,h_m,k_m,ph_qual"
 DEFAULT_GAIA_COLUMNS = "source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag"
 
-# The filename-search endpoint reads its whole result set into memory before
-# limiting it; broad prefix searches have OOM-killed the server's single worker.
-# Every filename search therefore carries a limit, and the applied value is
-# reported back to the caller (never a silent truncation).
+# `limit` on the filename-search endpoint bounds the RESPONSE, not the
+# server's work: the endpoint deliberately does not put a LIMIT in the SQL
+# ("adding a LIMIT BY clause is significantly slowing down the query"), runs
+# fetchall(), and slices afterwards. So a limit protects the caller's context
+# window and nothing else — broad prefix searches have OOM-killed the single
+# worker and a small limit does not prevent that. The applied value is reported
+# back so the truncation is never silent, and non-selective searches are
+# refused outright (see _filename_search_selectivity_error).
 DEFAULT_FILENAME_SEARCH_LIMIT = 1000
+
+# A `contains`/`endswith` search cannot use an index and scans the whole file
+# table (tens of millions of rows). One is only allowed when it is narrowed by
+# dataset, or when the fragment is long enough to be plausibly selective.
+UNANCHORED_FILENAME_MIN_LENGTH = 12
 
 
 class ToolErrorCode(str, Enum):
@@ -80,6 +90,24 @@ class ToolErrorCode(str, Enum):
     #: the server's own request schema rejects a request the endpoint documents
     #: as legal — the caller did nothing wrong and cannot fix it by retrying
     SERVER_SCHEMA_DEFECT = "server_schema_defect"
+
+
+class AngleParseError(ValueError):
+    """
+    An angle argument could not be interpreted at all.
+
+    Astropy raises ValueError/UnitsError for input like ra="over there" or
+    radius="wide". Left alone that escapes as an MCP-level traceback, telling
+    the model nothing it can act on; this names the field and the value and is
+    turned into an invalid_argument result by the `tool` decorator. The
+    original exception is kept as `cause` — nothing is discarded.
+    """
+
+    def __init__(self, field: str, value: str, cause: Exception) -> None:
+        super().__init__(f"could not interpret {field}={value!r}: {cause}")
+        self.field = field
+        self.value = value
+        self.cause = cause
 
 
 class AmbiguousUnitError(ValueError):
@@ -122,9 +150,20 @@ def _format_unit_value(value: float) -> str:
 
 
 def _parse_columns(columns: Optional[str]) -> Optional[list[str]]:
-    if not columns:
+    """
+    Split a comma-separated column list, or None if none was given (the caller
+    then applies its default set).
+
+    A value that is present but names no column ("," or " , ") raises: falling
+    through to None would drop the projection entirely, which is the SELECT *
+    path the strict response schemas reject with a 500.
+    """
+    if columns is None or columns == "":
         return None
-    return [item.strip() for item in columns.split(",") if item.strip()]
+    items = [item.strip() for item in columns.split(",") if item.strip()]
+    if not items:
+        raise EmptyListArgument("columns", columns)
+    return items
 
 
 def _columns_param(columns: Optional[list[str]]) -> Optional[str]:
@@ -132,23 +171,50 @@ def _columns_param(columns: Optional[list[str]]) -> Optional[str]:
         return None
     return ",".join(columns)
 
+def _angle(field: str, raw: str, **kwargs: Any) -> Angle:
+    """Construct an Angle, converting a parse failure into AngleParseError."""
+    try:
+        return Angle(raw, **kwargs)
+    except Exception as exc:
+        # Astropy raises several exception types (ValueError, UnitsError,
+        # IllegalMinuteError, ...) for unparseable input and does not share a
+        # single base class for them. The failure is re-raised as a named
+        # error carrying the original, never swallowed.
+        raise AngleParseError(field, raw, exc) from exc
+
+
+# Unit detection reads whole alphabetic runs, not substrings. Testing with
+# `"h" in text` matched the h in "south" and the d in "dunno", so a value that
+# names no unit at all was read as carrying one — the opposite of this
+# service's promise not to guess. A run of letters is a unit only if it *is* a
+# unit word.
+_LETTER_RUN = re.compile(r"[a-z]+")
+HOUR_TOKENS = frozenset({"h", "hour", "hours", "hr", "hrs"})
+DEGREE_TOKENS = frozenset({"d", "deg", "degs", "degree", "degrees"})
+
+
+def _unit_tokens(text: str) -> set:
+    return set(_LETTER_RUN.findall(text.lower()))
+
+
 def _parse_ra(value: str | float | int) -> float:
     if isinstance(value, (int, float)):
         return float(value)
 
     raw = _normalize_angle_string(str(value))
-    lowered = raw.lower()
+    tokens = _unit_tokens(raw)
 
-    has_unit = any(token in lowered for token in ["deg", "d", "hour", "hr", "hrs", "h"])
-    is_sexagesimal = ":" in lowered
+    in_hours = bool(tokens & HOUR_TOKENS)
+    has_unit = in_hours or bool(tokens & DEGREE_TOKENS)
+    is_sexagesimal = ":" in raw
 
     if is_sexagesimal and not has_unit:
         raise AmbiguousUnitError("ra", raw, "Is RA in hours or degrees?")
 
-    if any(token in lowered for token in ["hour", "hr", "hrs", "h"]):
-        return float(Angle(raw, unit=u.hourangle).degree)
+    if in_hours:
+        return float(_angle("ra", raw, unit=u.hourangle).degree)
 
-    return float(Angle(raw, unit=u.deg).degree)
+    return float(_angle("ra", raw, unit=u.deg).degree)
 
 
 def _parse_dec(value: str | float | int) -> float:
@@ -156,45 +222,44 @@ def _parse_dec(value: str | float | int) -> float:
         return float(value)
 
     raw = _normalize_angle_string(str(value))
-    lowered = raw.lower()
 
-    if any(token in lowered for token in ["hour", "hr", "hrs", "h"]):
+    if _unit_tokens(raw) & HOUR_TOKENS:
         raise AmbiguousUnitError("dec", raw, "Declination must be in degrees, not hours.")
 
-    unit = u.deg if any(token in lowered for token in ["deg", "d"]) else u.deg
-    return float(Angle(raw, unit=unit).degree)
+    # Declination is always degrees, whether or not the caller said so.
+    return float(_angle("dec", raw, unit=u.deg).degree)
 
 
 def _radius_to_arcsec(value: str | float | int, default_unit: u.Unit) -> float:
     if isinstance(value, (int, float)):
-        return float(Angle(value, unit=default_unit).arcsec)
+        return float(_angle("radius", value, unit=default_unit).arcsec)
 
     raw = _normalize_angle_string(str(value))
     if _is_number_string(raw):
-        return float(Angle(float(raw), unit=default_unit).arcsec)
+        return float(_angle("radius", float(raw), unit=default_unit).arcsec)
 
-    return float(Angle(raw).arcsec)
+    return float(_angle("radius", raw).arcsec)
 
 
 def _radius_for_file_cone_search(value: str | float | int, default_unit: u.Unit) -> float | str:
     if isinstance(value, (int, float)):
-        return float(Angle(value, unit=default_unit).degree)
+        return float(_angle("radius", value, unit=default_unit).degree)
 
     raw = _normalize_angle_string(str(value))
-    lowered = raw.lower()
+    tokens = _unit_tokens(raw)
 
-    if "arcmin" in lowered or "'" in lowered:
-        arcmin = Angle(raw).arcmin
+    if "arcmin" in tokens or "arcmins" in tokens or "'" in raw:
+        arcmin = _angle("radius", raw).arcmin
         return f"{_format_unit_value(arcmin)}'"
 
-    if "arcsec" in lowered or '"' in lowered:
-        arcsec = Angle(raw).arcsec
+    if "arcsec" in tokens or "arcsecs" in tokens or '"' in raw:
+        arcsec = _angle("radius", raw).arcsec
         return f"{_format_unit_value(arcsec)}\""
 
     if _is_number_string(raw):
-        return float(Angle(float(raw), unit=default_unit).degree)
+        return float(_angle("radius", float(raw), unit=default_unit).degree)
 
-    return float(Angle(raw).degree)
+    return float(_angle("radius", raw).degree)
 
 
 def _validate(schema_relative_path: str, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -272,6 +337,23 @@ def _non_json_error(result: ToolResult, path: str) -> Dict[str, Any]:
     }
 
 
+def _envelope(result: ToolResult, path: str, **extra: Any) -> Dict[str, Any]:
+    """
+    The standard tool result for a request that reached the server.
+
+    Every tool returns through here so that a missing route and a body that is
+    not JSON are reported as such for all of them, rather than being wrapped in
+    a normal-looking {"status", "data"} envelope that hides an HTML error page
+    inside `data`.
+    """
+    unavailable = _endpoint_unavailable(result, path)
+    if unavailable:
+        return unavailable
+    if _is_non_json(result.data):
+        return _non_json_error(result, path)
+    return {"status": result.status, "data": result.data, **extra}
+
+
 def _request(path: str, params: Dict[str, Any]) -> ToolResult:
     return _http("GET", path, params=params)
 
@@ -299,9 +381,10 @@ def tool(func):
     """
     Mark a function as a tool entry point.
 
-    Converts two named exceptions into structured results — a
+    Converts three named exceptions into structured results — a
     :class:`TransportError` (a dead or unreachable server, which should read as
-    a named failure rather than an MCP-level traceback) and an
+    a named failure rather than an MCP-level traceback), an
+    :class:`AngleParseError` (an uninterpretable coordinate or radius) and an
     :class:`EmptyListArgument` (a restriction argument that contained nothing).
     Every other exception propagates: a bug here must not be laundered into a
     tool result.
@@ -313,6 +396,17 @@ def tool(func):
             return func(*args, **kwargs)
         except TransportError as exc:
             return _transport_error(exc)
+        except AngleParseError as exc:
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": exc.field,
+                "value": exc.value,
+                "message": (
+                    f"Could not interpret `{exc.field}` = {exc.value!r} as an angle "
+                    f"({exc.cause}). Give a coordinate like 83.633d, 05h34m32s or "
+                    "-23:20:36d, or a radius like '30 arcsec', \"0.01 deg\" or 2'."
+                ),
+            }
         except EmptyListArgument as exc:
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
@@ -643,7 +737,9 @@ def resolve_scidd(scidd: str) -> Dict[str, Any]:
             "message": f"GET /resolve returned HTTP {result.status} with no resolution-error envelope.",
         }
 
-    payload: Dict[str, Any] = {"status": result.status, "data": result.data}
+    payload = _envelope(result, "/resolve")
+    if "error" in payload:
+        return payload
 
     # The §7.3 file result carries `urls` (a list, not a single `url`), a size
     # in `size`, and an sha256 that is legitimately null with an explanatory
@@ -776,7 +872,6 @@ def get_catalog_columns(dataset: str, catalog: str, release: Optional[str] = Non
 
 
 @tool
-@tool
 def two_mass_cone_search(
     ra: str,
     dec: str,
@@ -832,8 +927,9 @@ def two_mass_cone_search(
         params["columns"] = column_param
 
     wire = {k: v for k, v in params.items() if k != "release"}
-    result = _request(f"/astro/data/2mass/{release}/query", wire)
-    return {"status": result.status, "data": result.data}
+    path = f"/astro/data/2mass/{release}/query"
+    result = _request(path, wire)
+    return _envelope(result, path)
 
 
 @tool
@@ -877,7 +973,7 @@ def two_mass_lookup(
         path = f"{path}/dm/{column_param}"
 
     result = _request(path, {})
-    return {"status": result.status, "data": result.data}
+    return _envelope(result, path)
 
 
 @tool
@@ -922,8 +1018,9 @@ def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str]
     if column_param:
         params["columns"] = column_param
 
-    result = _request("/astro/data/gaia/edr3/source_catalog/cone-search", params)
-    return {"status": result.status, "data": result.data}
+    path = "/astro/data/gaia/edr3/source_catalog/cone-search"
+    result = _request(path, params)
+    return _envelope(result, path)
 
 
 @tool
@@ -964,7 +1061,7 @@ def gaia_edr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str,
         path = f"{path}/dm/{column_param}"
 
     result = _request(path, {})
-    return {"status": result.status, "data": result.data}
+    return _envelope(result, path)
 
 
 @tool
@@ -1004,7 +1101,7 @@ def file_cone_search(
         wire["datasets"] = ",".join(dataset_list)
 
     result = _request("/astro/data/file-cone-search", wire)
-    return {"status": result.status, "data": result.data}
+    return _envelope(result, "/astro/data/file-cone-search")
 
 
 @tool
@@ -1031,13 +1128,31 @@ def filename_search(
     into its ``dataset``/``release`` parameters, and that split is mirrored
     here so client-side validation sees exactly what the server will.
 
-    A ``limit`` is always sent (default ``DEFAULT_FILENAME_SEARCH_LIMIT``).
-    The server fetches the full result set into memory before applying a limit
-    and has been OOM-killed by broad prefix searches, so an unbounded search is
-    not offered. The applied limit is reported back in ``limit_applied`` and a
-    result set that reaches it is flagged ``truncated`` — the cap is visible to
-    the caller, never a silent truncation.
+    A ``limit`` is always sent (default ``DEFAULT_FILENAME_SEARCH_LIMIT``), and
+    the applied value is reported back in ``limit_applied`` with a ``truncated``
+    flag when the result reaches it — the cap is visible, never silent. Note
+    that the limit bounds the RESPONSE only: the endpoint materializes every
+    matching row before slicing, so a small limit is no protection for the
+    server. That is what ``_filename_search_selectivity_error`` is for.
     """
+    for field, given in (("matching", matching), ("uniqueid", uniqueid), ("dataset", dataset)):
+        if given is not None and not given.strip():
+            # These narrow the search; dropping an empty one would quietly run
+            # a broader search than was asked for.
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": field,
+                "value": given,
+                "message": (
+                    f"`{field}` was given as {given!r}, which names nothing. Omit it to "
+                    "search without that restriction, or give a value."
+                ),
+            }
+
+    selectivity_error = _filename_search_selectivity_error(filename, matching, dataset, uniqueid)
+    if selectivity_error:
+        return selectivity_error
+
     params: Dict[str, Any] = {"filename": filename}
 
     if matching:
@@ -1048,6 +1163,19 @@ def filename_search(
         # mirror the server's own splitting of "dataset.release" (see
         # FilenameSearchResource.coerce_datatypes)
         pieces = dataset.split(".")
+        if len(pieces) > 2:
+            # The server keeps pieces[0] and pieces[1] and discards the rest,
+            # so a third segment would silently not be applied.
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": "dataset",
+                "value": dataset,
+                "message": (
+                    f"`dataset` must be a dataset name or dataset.release, not "
+                    f"{dataset!r}. The endpoint would keep only the first two segments "
+                    "and drop the rest without saying so."
+                ),
+            }
         params["dataset"] = pieces[0]
         if len(pieces) > 1:
             params["release"] = pieces[1]
@@ -1060,11 +1188,9 @@ def filename_search(
         return validation_error
 
     result = _request("/astro/data/filename-search", params)
-    payload: Dict[str, Any] = {
-        "status": result.status,
-        "data": result.data,
-        "limit_applied": applied_limit,
-    }
+    payload = _envelope(result, "/astro/data/filename-search", limit_applied=applied_limit)
+    if "error" in payload:
+        return payload
     if isinstance(result.data, list) and len(result.data) >= applied_limit:
         payload["truncated"] = True
         payload["note"] = (
@@ -1123,6 +1249,58 @@ class EmptyListArgument(ValueError):
         super().__init__(field)
         self.field = field
         self.value = value
+
+
+def _vertices_error(field: str, vertices: Any) -> Optional[Dict[str, Any]]:
+    """
+    Check a sky polygon's vertices, or None if they are usable.
+
+    The vendored request schemas declare `minItems`/`maxItems` on the *number*
+    subschema inside each vertex rather than on the vertex array, where they
+    have no effect: `[[1], [2, 3, 4], [5, 6]]` validates against them. Both
+    servers would accept the request and then behave unpredictably, so the
+    shape and the celestial ranges are checked here where the message can name
+    the offending vertex.
+    """
+    if not isinstance(vertices, list):
+        return {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": field,
+            "message": f"`{field}` must be an array of [ra, dec] pairs in degrees.",
+        }
+    for index, vertex in enumerate(vertices):
+        if not isinstance(vertex, list) or len(vertex) != 2:
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": field,
+                "vertex_index": index,
+                "vertex": vertex,
+                "message": (
+                    f"Vertex {index} of `{field}` is {vertex!r}; every vertex must be "
+                    "exactly two numbers, [ra, dec] in degrees."
+                ),
+            }
+        ra_value, dec_value = vertex
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in vertex):
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": field,
+                "vertex_index": index,
+                "vertex": vertex,
+                "message": f"Vertex {index} of `{field}` is not a pair of numbers: {vertex!r}.",
+            }
+        if not 0 <= ra_value <= 360 or not -90 <= dec_value <= 90:
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": field,
+                "vertex_index": index,
+                "vertex": vertex,
+                "message": (
+                    f"Vertex {index} of `{field}` is {vertex!r}, which is not a point on "
+                    "the sky: ra must be 0-360 and dec -90 to +90, both in degrees."
+                ),
+            }
+    return None
 
 
 def _csv_list(value: Optional[str], field: str = "argument") -> Optional[List[str]]:
@@ -1203,10 +1381,7 @@ def images_containing_point(
         wire["channels"] = ",".join(channel_list)
 
     result = _request("/astro/data/images-containing-point", wire)
-    unavailable = _endpoint_unavailable(result, "/astro/data/images-containing-point")
-    if unavailable:
-        return unavailable
-    return {"status": result.status, "data": result.data}
+    return _envelope(result, "/astro/data/images-containing-point")
 
 
 @tool
@@ -1227,6 +1402,9 @@ def images_in_polygon(
         "polygon", polygon, "an array of at least three [ra, dec] pairs in degrees")
     if error:
         return error
+    error = _vertices_error("polygon", vertices)
+    if error:
+        return error
 
     body: Dict[str, Any] = {"polygon": vertices}
     dataset_list = _csv_list(datasets, "datasets")
@@ -1243,15 +1421,10 @@ def images_in_polygon(
         return validation_error
 
     result = _request_post("/astro/data/images-in-polygon", body)
-    unavailable = _endpoint_unavailable(result, "/astro/data/images-in-polygon")
-    if unavailable:
-        return unavailable
+    payload = _envelope(result, "/astro/data/images-in-polygon", limit_applied=applied_limit)
+    if "error" in payload:
+        return payload
 
-    payload: Dict[str, Any] = {
-        "status": result.status,
-        "data": result.data,
-        "limit_applied": applied_limit,
-    }
     if isinstance(result.data, list) and len(result.data) >= applied_limit:
         payload["truncated"] = True
         payload["note"] = (
@@ -1333,13 +1506,21 @@ def fits_header_search(
     argument is kept so the refusal explains itself, rather than the parameter
     silently disappearing from the tool.
     """
-    if header_query and keyword:
+    simple_form = {"keyword": keyword, "value": value, "value_operator": value_operator}
+    supplied_simple = sorted(name for name, given in simple_form.items() if given is not None)
+    if header_query and supplied_simple:
+        # Previously only `keyword` was checked, so header_query plus a `value`
+        # sent header_query alone and dropped the value — results that need not
+        # match what the caller asked for, with nothing to say so.
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
             "field": "header_query",
-            "message": ("Give either the simple `keyword`/`value` arguments or the "
-                        "`header_query` JSON array, not both — there is no defined way to "
-                        "combine them."),
+            "ignored_arguments": supplied_simple,
+            "message": (
+                "Give either the simple arguments or the `header_query` JSON array, not "
+                f"both: {supplied_simple} would be dropped, and the search would not be "
+                "the one requested. There is no defined way to combine them."
+            ),
         }
 
     if header_query:
@@ -1410,10 +1591,7 @@ def fits_header_search(
         return validation_error
 
     result = _request_post("/astro/data/fits-header-search", body)
-    unavailable = _endpoint_unavailable(result, "/astro/data/fits-header-search")
-    if unavailable:
-        return unavailable
-    return {"status": result.status, "data": result.data}
+    return _envelope(result, "/astro/data/fits-header-search")
 
 
 @tool
@@ -1496,10 +1674,7 @@ def image_cutout(
 
     path = f"/astro/data/{dataset}/{release}/cutout"
     result = _request(path, params)
-    unavailable = _endpoint_unavailable(result, path)
-    if unavailable:
-        return unavailable
-    return {"status": result.status, "data": result.data}
+    return _envelope(result, path)
 
 
 @tool
@@ -1514,10 +1689,7 @@ def file_metadata(fileid: str) -> Dict[str, Any]:
         return validation_error
 
     result = _request("/metadata", params)
-    unavailable = _endpoint_unavailable(result, "/metadata")
-    if unavailable:
-        return unavailable
-    return {"status": result.status, "data": result.data}
+    return _envelope(result, "/metadata")
 
 
 @tool
@@ -1537,10 +1709,7 @@ def get_file_record(dataset: str, release: str, filename: str) -> Dict[str, Any]
 
     path = f"/astro/data/{dataset}/{release}/files/{filename}"
     result = _request(path, {})
-    unavailable = _endpoint_unavailable(result, path)
-    if unavailable:
-        return unavailable
-    return {"status": result.status, "data": result.data}
+    return _envelope(result, path)
 
 
 # ----------------------------------------------------------------------------
@@ -1571,6 +1740,38 @@ TWOMASS_RELEASES = ("allsky",)
 # The two GALEX ASC region-query endpoints differ only in whether the rows
 # carry `manflag`, which is why the server has two routes rather than a flag.
 GALEX_ASC_CATALOGS = ("primary", "secondary")
+
+
+def _filename_search_selectivity_error(
+    filename: str, matching: Optional[str], dataset: Optional[str], uniqueid: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """
+    Refuse a filename search that would scan the whole file table.
+
+    `limit` cannot prevent this: the endpoint materializes every matching row
+    before slicing (see DEFAULT_FILENAME_SEARCH_LIMIT). An unanchored match on
+    a short fragment across tens of millions of rows is what OOM-killed the
+    server's single worker, so it is refused here with a way to narrow it,
+    rather than sent with a limit that only looks protective.
+    """
+    if matching not in ("contains", "endswith"):
+        return None
+    if dataset or uniqueid:
+        return None
+    if len(filename) >= UNANCHORED_FILENAME_MIN_LENGTH:
+        return None
+    return {
+        "error": ToolErrorCode.INVALID_ARGUMENT.value,
+        "field": "matching",
+        "message": (
+            f"A '{matching}' search for {filename!r} cannot use an index and would scan "
+            "every indexed file — tens of millions of rows, all of them loaded into "
+            "memory before any limit is applied. This has taken the server down before, "
+            "so it is refused. Narrow it with `dataset` (e.g. dataset='2mass.allsky'), "
+            f"give a fragment of at least {UNANCHORED_FILENAME_MIN_LENGTH} characters, or "
+            "use matching='startswith', which can use the index."
+        ),
+    }
 
 
 def _twomass_release_error(release: str) -> Optional[Dict[str, Any]]:
@@ -1632,8 +1833,9 @@ def gaia_dr2_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] 
         return validation_error
 
     params["columns"] = _columns_param(column_list)
-    result = _request("/astro/data/gaia/dr2/source_catalog/cone-search", params)
-    return {"status": result.status, "data": result.data}
+    path = "/astro/data/gaia/dr2/source_catalog/cone-search"
+    result = _request(path, params)
+    return _envelope(result, path)
 
 
 @tool
@@ -1673,7 +1875,7 @@ def gaia_dr2_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str, 
         path = f"{path}/dm/{column_param}"
 
     result = _request(path, {})
-    return {"status": result.status, "data": result.data}
+    return _envelope(result, path)
 
 
 @tool
@@ -1709,7 +1911,7 @@ def wise_allwise_lookup(designation: str, columns: Optional[str] = None) -> Dict
         path = f"{path}/dm/{column_param}"
 
     result = _request(path, {})
-    return {"status": result.status, "data": result.data}
+    return _envelope(result, path)
 
 
 @tool
@@ -1766,8 +1968,9 @@ def wise_allwise_cone_search(
         return validation_error
 
     params["columns"] = _columns_param(column_list)
-    result = _request("/astro/data/wise/allwise/asc/query", params)
-    return {"status": result.status, "data": result.data}
+    path = "/astro/data/wise/allwise/asc/query"
+    result = _request(path, params)
+    return _envelope(result, path)
 
 
 @tool
@@ -1810,7 +2013,7 @@ def galex_gasc_lookup(ggoid: str, columns: Optional[str] = None) -> Dict[str, An
         path = f"{path}/dm/{column_param}"
 
     result = _request(path, {})
-    return {"status": result.status, "data": result.data}
+    return _envelope(result, path)
 
 
 @tool
@@ -1841,6 +2044,9 @@ def galex_gasc_region_query(
 
     vertices, error = _parse_json_argument(
         "region", region, "an array of 3 to 100 [ra, dec] pairs in degrees")
+    if error:
+        return error
+    error = _vertices_error("region", vertices)
     if error:
         return error
 
@@ -1875,10 +2081,7 @@ def galex_gasc_region_query(
 
     path = f"/astro/data/galex/gr6/gasc/{catalog}/region-query"
     result = _request(path, wire)
-    unavailable = _endpoint_unavailable(result, path)
-    if unavailable:
-        return unavailable
-    return {"status": result.status, "data": result.data}
+    return _envelope(result, path)
 
 
 def main() -> None:

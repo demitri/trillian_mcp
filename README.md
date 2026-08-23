@@ -130,13 +130,23 @@ the tool that hits it, with an explanation, rather than surfacing as a bare
   `request.context.post_body`, which nothing sets since the JSON-translator
   middleware is disabled, so the request raises before reaching the database.
   No tool is offered over it; `get_file_record` covers the per-file case.
-- **`filename-search` materializes its whole result set** before applying a
-  limit, and has OOM-killed the server's single worker. `filename_search`
-  therefore always sends a limit (default 1000) and reports it back as
-  `limit_applied`.
+- **`filename-search` cannot be bounded by its `limit`.** The endpoint
+  deliberately omits the SQL `LIMIT` ("adding a LIMIT BY clause is
+  significantly slowing down the query"), calls `fetchall()`, and slices
+  afterwards — so `limit` bounds the response, not the server's work, and
+  broad searches have OOM-killed its single worker. `filename_search` still
+  always sends a limit and reports it as `limit_applied`, because bounding the
+  response is worth doing; but it also *refuses* an unanchored
+  (`contains`/`endswith`) search on a short fragment that is not narrowed by
+  dataset, since no client-side limit can make that one safe.
 - **`images-containing-point` silently clamps** any `limit` above 5000. The
   tool refuses a larger one rather than let the caller believe it got what it
   asked for.
+- **The polygon request schemas do not constrain vertices.** Both
+  `images_in_polygon_request.json` and the GALEX region schema put
+  `minItems`/`maxItems` on the *number* inside a vertex rather than on the
+  vertex array, so `[[1], [2, 3, 4]]` validates. The tools check vertex shape
+  and celestial ranges themselves.
 
 ## Installation
 
