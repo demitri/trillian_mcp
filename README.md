@@ -12,7 +12,8 @@ genuine response from the live API.
 ## A real session: finding the Crab Pulsar
 
 One question — *"What do we know about the sky at the Crab Nebula?"* — and the
-model, given only these six tools, identifies the Crab Pulsar's optical
+model, given only the six catalog and file tools this server started with
+(the tool list has since grown; the session is unedited), identifies the Crab Pulsar's optical
 counterpart in Gaia by matching its proper motion to the literature value,
 then diagnoses the invisible synchrotron nebula from corrupted 2MASS
 photometry flags. This is the unedited output of an actual session
@@ -38,23 +39,104 @@ assumption — the model relays it, the user decides:
 
 ## Tools
 
+### Catalogs
+
 | Tool | What it does |
 |---|---|
 | `gaia_edr3_cone_search` | Cone search the Gaia EDR3 source catalog |
 | `gaia_edr3_lookup` | Look up a single Gaia EDR3 source by `source_id` |
-| `two_mass_cone_search` | Cone search the 2MASS All-Sky point source catalog |
+| `gaia_dr2_cone_search` | Cone search the Gaia DR2 source catalog |
+| `gaia_dr2_lookup` | Look up a single Gaia DR2 source by `source_id` |
+| `two_mass_cone_search` | Cone search the 2MASS point source catalog |
 | `two_mass_lookup` | Look up a single 2MASS source by designation |
+| `wise_allwise_cone_search` | Cone search the WISE AllWISE source catalog |
+| `wise_allwise_lookup` | Look up a single AllWISE source by designation |
+| `galex_gasc_region_query` | Query the GALEX GR6 GASC over a sky region |
+| `galex_gasc_lookup` | Look up a single GALEX GASC source by `ggoid` |
+
+### Images and files
+
+| Tool | What it does |
+|---|---|
 | `file_cone_search` | Find image files overlapping a sky region, across datasets |
-| `filename_search` | Find files by filename fragment |
+| `images_containing_point` | Find images whose footprint *contains* a position |
+| `images_in_polygon` | Find images overlapping an arbitrary sky polygon |
+| `fits_header_search` | Search the indexed FITS headers by value |
+| `image_cutout` | Request a square cutout around a position |
+| `filename_search` | Find files by filename |
+| `file_metadata` | Metadata for one indexed file by name |
+| `get_file_record` | The file record for one file in a dataset release |
+
+### SciDD 1.0 — requires a branch server (see below)
+
+| Tool | What it does |
+|---|---|
+| `resolve_scidd` | Resolve a SciDD identifier to retrieval URLs, size, checksum, position |
+| `list_datasets` | The registered datasets, releases (with frozen flags) and catalogs |
+| `get_catalog_columns` | A catalog's real column names and types |
 
 Coordinates accept astronomer-friendly strings (`83.633d`, `05h34m32s`,
 `-23:20:36`); inputs are normalized and validated against JSON schemas before
 any request reaches the API. Ambiguous input produces a structured
 clarification error rather than a guess.
 
-The datasets exposed here — Gaia EDR3, 2MASS, and image holdings including
-GALEX GR6, 2MASS, and WISE — are a demonstration slice of the platform's
-index, not its full extent.
+Catalog searches always send an explicit column list — a default set when the
+caller names none — because the API otherwise runs `SELECT *`, which the
+strict response schemas reject. Column names are checked before the request
+goes out, and an unknown one comes back with close matches and a pointer to
+`get_catalog_columns` instead of the server's enum of up to 298 names.
+
+The datasets exposed here — Gaia, 2MASS, WISE, GALEX, and image holdings
+across those archives — are a demonstration slice of the platform's index, not
+its full extent.
+
+## Pointing at a server
+
+`TRILLIAN_BASE_URL` selects the server (default `https://api.trillianverse.org`);
+`TRILLIAN_TIMEOUT_S` sets the per-request timeout.
+
+**`resolve_scidd`, `list_datasets` and `get_catalog_columns` need a server
+running the `scidd-1.0-alignment` branch.** `GET /resolve` and `GET /registry`
+do not exist on the deployed api.trillianverse.org. Against it, those three
+tools return a structured `endpoint_unavailable` error naming the branch
+rather than a bare 404. To use them, run that branch locally and point this
+service at it:
+
+```sh
+# in the server's application_root
+gunicorn --bind 127.0.0.1:8001 --workers 1 trillian_api.app:app
+```
+
+```sh
+export TRILLIAN_BASE_URL=http://localhost:8001
+```
+
+Everything else works against the public API as-is.
+
+## Known server-side limitations
+
+These are defects in the API server, not in this service. Each is reported by
+the tool that hits it, with an explanation, rather than surfacing as a bare
+404 or a validation error that blames the caller:
+
+- **FITS header search by keyword is impossible.** The server's
+  `hdu_header_search_request.json` has overlapping nested `oneOf` branches, so
+  any clause naming a `keyword` matches more than one branch and fails
+  validation — on the server as much as here. Only value-only clauses work.
+- **2MASS cutouts are unreachable.** The cutout request schema spells the
+  dataset `twomass` while the server's own maximum-radius table is keyed
+  `2mass`, so one spelling fails validation and the other 404s.
+- **`GET /astro/data/{dataset}/{release}/files` cannot answer.** It reads
+  `request.context.post_body`, which nothing sets since the JSON-translator
+  middleware is disabled, so the request raises before reaching the database.
+  No tool is offered over it; `get_file_record` covers the per-file case.
+- **`filename-search` materializes its whole result set** before applying a
+  limit, and has OOM-killed the server's single worker. `filename_search`
+  therefore always sends a limit (default 1000) and reports it back as
+  `limit_applied`.
+- **`images-containing-point` silently clamps** any `limit` above 5000. The
+  tool refuses a larger one rather than let the caller believe it got what it
+  asked for.
 
 ## Installation
 
@@ -91,8 +173,31 @@ Then ask about the sky.
 
 ```sh
 python3 demo_cli.py gaia-edr3-cone-search --ra "83.633d" --dec="+22.0145d" --radius "3m"
-python3 demo_tests.py    # sanity checks against the live API
+python3 demo_cli.py --help    # one subcommand per tool
+
+python3 demo_tests.py           # offline checks, plus live ones if the server answers
+python3 demo_tests.py --offline # never touches the network
 ```
+
+The offline suite swaps out the HTTP layer and asserts the request each tool
+*would* send, together with the structured error each bad input produces. It
+also checks that the implementations, the MCP registrations and `tools.json`
+name the same tools with the same arguments, so the three cannot drift apart.
+The live suite runs only if `TRILLIAN_BASE_URL` answers, and stays gentle:
+small radii, explicit small limits, no broad filename searches.
+
+## Repository notes
+
+**Vendored schemas.** `schemas/` holds copies of the API server's request
+schemas, so validation happens before a request is sent. They are copies, and
+copies drift: when the server's schemas change, these need re-copying. They
+were taken verbatim from the server's `scidd-1.0-alignment` branch.
+
+**Two copies of this service exist.** This public repository is an export of
+`trillian_api_server`'s `MCP Service/` directory, and that in-server copy has
+newer uncommitted work of its own (default columns, radius bounds,
+cwd-independent imports). The two need reconciling; this branch does not
+attempt it and changed nothing in the server tree.
 
 ## About Trillian
 
