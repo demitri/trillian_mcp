@@ -284,6 +284,12 @@ def offline_valid(r: Results) -> None:
             call["json"]["header_query"][0]["value"], 100)
 
     with recording() as rec:
+        server_skeleton.fits_header_search(value="100.5", value_operator="less than")
+        call = rec.call
+    r.equal("fits header search: fractional numeric clause value kept as a float",
+            call["json"]["header_query"][0]["value"], 100.5)
+
+    with recording() as rec:
         server_skeleton.image_cutout(dataset="galex", release="gr6", ra="83.633d",
                                      dec="22.0145d", boxsize=100, channel="nuv")
         call = rec.call
@@ -402,15 +408,35 @@ def offline_invalid(r: Results) -> None:
         r.error_is("filename search: too-short filename",
                    server_skeleton.filename_search("abc"),
                    ToolErrorCode.VALIDATION_FAILED)
-        r.error_is("filename search: unanchored fragment with no dataset refused",
+        r.error_is("filename search: matching='contains' not offered at all",
                    server_skeleton.filename_search("sg31", matching="contains"),
                    ToolErrorCode.INVALID_ARGUMENT)
-        r.error_is("filename search: common prefix with no dataset refused (an index bounds speed, not memory)",
-                   server_skeleton.filename_search("aJ_a", matching="startswith"),
+        r.error_is("filename search: matching='contains' refused even with a dataset",
+                   server_skeleton.filename_search(".fit", matching="contains", dataset="wise"),
                    ToolErrorCode.INVALID_ARGUMENT)
-        r.error_is("filename search: long common fragment with no dataset still refused",
-                   server_skeleton.filename_search("_asky_980420n_s055", matching="contains"),
+        r.error_is("filename search: matching='endswith' refused even with a dataset",
+                   server_skeleton.filename_search(".fits", matching="endswith",
+                                                   dataset="wise.allsky"),
                    ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: short prefix refused even with a dataset",
+                   server_skeleton.filename_search("aJ_a", matching="startswith",
+                                                   dataset="2mass"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("filename search: prefix with no dataset refused",
+                   server_skeleton.filename_search("aJ_asky_980420n", matching="startswith"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: empty filename_contains refused, not dropped",
+                   server_skeleton.fits_header_search(value="x", value_operator="is",
+                                                      filename_contains=""),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("header search: empty header_query refused, not ignored",
+                   server_skeleton.fits_header_search(header_query="", value="x",
+                                                      value_operator="is"),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        for bad in ("nan", "inf", "1e309"):
+            r.error_is(f"header search: non-finite numeric value {bad!r} refused",
+                       server_skeleton.fits_header_search(value=bad, value_operator="greater than"),
+                       ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("catalog search: columns=\"\" refused (only omission means default)",
                    server_skeleton.gaia_edr3_cone_search(ra="10d", dec="10d", radius="10 arcsec",
                                                          columns=""),

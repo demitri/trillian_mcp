@@ -136,11 +136,14 @@ the tool that hits it, with an explanation, rather than surfacing as a bare
   afterwards — so `limit` bounds the response, not the server's work, and
   broad searches have OOM-killed its single worker. `filename_search` still
   always sends a limit and reports it as `limit_applied`, because bounding the
-  response is worth doing; but it also *refuses* any search not narrowed by
-  `dataset` or `uniqueid`, unless it gives a complete filename with no
-  `matching` mode. That is a mitigation, not a guarantee — an index bounds how
-  fast rows are found, not how many are loaded — and the reliable fix is a
-  server-side `LIMIT`.
+  response is worth doing. But no client-side rule can bound the server's
+  work, so `filename_search` does not offer `matching="contains"` or
+  `"endswith"` at all — neither can be anchored, so the endpoint examines every
+  indexed file and materializes every match, which stays true even inside a
+  single multi-million-row dataset. `startswith` and exact-filename searches
+  are accepted when narrowed to a dataset (or a `uniqueid`) with enough of the
+  name to be selective. Restoring the other modes needs a `LIMIT` in the
+  endpoint's own query.
 - **`images-containing-point` silently clamps** any `limit` above 5000. The
   tool refuses a larger one rather than let the caller believe it got what it
   asked for.

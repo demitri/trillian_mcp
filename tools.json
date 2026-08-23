@@ -214,11 +214,9 @@
           "matching": {
             "type": "string",
             "enum": [
-              "startswith",
-              "contains",
-              "endswith"
+              "startswith"
             ],
-            "description": "How `filename` is compared"
+            "description": "How `filename` is compared. Only 'startswith' is offered; 'contains' and 'endswith' cannot be bounded by the server and are refused."
           },
           "uniqueid": {
             "type": "string",

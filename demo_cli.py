@@ -69,7 +69,7 @@ def main() -> None:
 
     filename_cmd = subparsers.add_parser("filename-search")
     filename_cmd.add_argument("--filename", required=True)
-    filename_cmd.add_argument("--matching", choices=["startswith", "contains", "endswith"])
+    filename_cmd.add_argument("--matching", choices=["startswith"])
     filename_cmd.add_argument("--uniqueid")
     filename_cmd.add_argument("--dataset", help="2mass | galex | sdss | wise, or dotted dataset.release")
     filename_cmd.add_argument("--limit", type=int)

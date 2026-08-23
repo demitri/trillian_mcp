@@ -54,17 +54,23 @@ DEFAULT_GAIA_COLUMNS = "source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag"
 # refused outright (see _filename_search_selectivity_error).
 DEFAULT_FILENAME_SEARCH_LIMIT = 1000
 
-# There is no client-side rule that reliably bounds this endpoint's result set
-# — only a server-side SQL LIMIT can do that, and the endpoint deliberately has
-# none. What follows is a mitigation, not a guarantee: it refuses the shapes
-# that are certain to be enormous, and says as much when it does.
+# No client-side rule reliably bounds this endpoint's result set: it has no SQL
+# LIMIT, loads every matching row, and slices afterwards. Two rounds of trying
+# to find a safe admission rule produced only weaker and weaker approximations
+# — an index bounds how fast rows are found, not how many are loaded, and a
+# dataset restriction still leaves millions of rows (`contains(".fit",
+# dataset="wise")`). So the unbounded matching modes are not offered at all
+# until the server can limit its own query.
 #
-# An index bounds how fast the rows are found, not how many are loaded, so
-# `startswith` is no safer than `contains` for a common prefix. The rule is
-# therefore about how much of the archive the pattern can name, not about
-# index usage: every search must be narrowed by dataset or uniqueid, unless
-# the filename given is long enough to be a whole filename rather than a
-# fragment of one.
+# `contains` and `endswith` cannot be anchored: every row must be examined and
+# every match materialized. They are refused outright.
+#
+# `startswith` and an exact filename are bounded by how much of a name is
+# given, so they are admitted when the search is narrowed to one dataset (or
+# one holding) and the prefix is long enough to name a file family rather than
+# a whole archive.
+UNBOUNDED_MATCHING_MODES = frozenset({"contains", "endswith"})
+MIN_PREFIX_LENGTH = 8
 WHOLE_FILENAME_MIN_LENGTH = 20
 
 
@@ -1538,7 +1544,8 @@ def fits_header_search(
     silently disappearing from the tool.
     """
     for field, given in (("keyword", keyword), ("keyword_operator", keyword_operator),
-                         ("value", value), ("value_operator", value_operator)):
+                         ("value", value), ("value_operator", value_operator),
+                         ("header_query", header_query), ("filename_contains", filename_contains)):
         if given is not None and not given.strip():
             return {
                 "error": ToolErrorCode.INVALID_ARGUMENT.value,
@@ -1607,7 +1614,21 @@ def fits_header_search(
                             "to compare header values as text."
                         ),
                     }
-                clause["value"] = float(value) if ("." in value or "e" in value.lower()) else int(value)
+                # Chosen by value, not spelling: "nan"/"inf" pass
+                # _is_number_string but int() raises on them, and "1e309"
+                # becomes inf and would be emitted as invalid JSON.
+                number = float(value)
+                if not math.isfinite(number):
+                    return {
+                        "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                        "field": "value",
+                        "value": value,
+                        "message": (
+                            f"{value!r} is not a finite number, so it cannot be compared "
+                            f"with '{value_operator}'."
+                        ),
+                    }
+                clause["value"] = int(number) if number.is_integer() and "." not in value else number
             else:
                 clause["value"] = value
             clause["value_operator"] = value_operator
@@ -1807,25 +1828,44 @@ def _filename_search_admission_error(
     with a way to narrow them, rather than sent with a limit that only looks
     protective.
     """
-    if dataset or uniqueid:
-        # Narrowed to one dataset (or one holding); the worst case is bounded
-        # by that dataset's size rather than the whole archive.
+    if matching in UNBOUNDED_MATCHING_MODES:
+        return {
+            "error": ToolErrorCode.INVALID_ARGUMENT.value,
+            "field": "matching",
+            "value": matching,
+            "message": (
+                f"matching='{matching}' is not offered. It cannot be anchored, so the "
+                "endpoint examines every indexed file and loads every match into memory "
+                "before any limit is applied — even restricted to one dataset that is "
+                "millions of rows, and it has taken the server down before. No "
+                "client-side limit fixes this; the endpoint needs a LIMIT in its own "
+                "query. Use matching='startswith' with a prefix of at least "
+                f"{MIN_PREFIX_LENGTH} characters and a `dataset`, or give the complete "
+                "filename."
+            ),
+        }
+
+    if uniqueid:
+        # Names one holding.
         return None
     if matching is None and len(filename) >= WHOLE_FILENAME_MIN_LENGTH:
-        # A whole filename with no wildcard matching: a handful of rows.
+        # A complete filename and no wildcard matching: a handful of rows.
         return None
+    if dataset and len(filename) >= MIN_PREFIX_LENGTH:
+        return None
+
     return {
         "error": ToolErrorCode.INVALID_ARGUMENT.value,
         "field": "dataset",
         "message": (
             f"This search — {filename!r}"
             + (f" with matching='{matching}'" if matching else "")
-            + " and no dataset — would be run against every indexed file, and the "
-            "endpoint loads every matching row into memory before any limit is applied. "
-            "It has taken the server down before, so it is refused. Narrow it with "
-            "`dataset` (e.g. dataset='2mass.allsky' or dataset='galex'), or with "
-            "`uniqueid`. A search with no `matching` and a complete filename of at least "
-            f"{WHOLE_FILENAME_MIN_LENGTH} characters is also accepted."
+            + " — is too broad for an endpoint that loads every matching row into "
+            "memory before any limit is applied; it has taken the server down before. "
+            f"Give a `dataset` (e.g. '2mass.allsky') together with at least "
+            f"{MIN_PREFIX_LENGTH} characters of the filename, or a `uniqueid`, or the "
+            f"complete filename ({WHOLE_FILENAME_MIN_LENGTH}+ characters) with no "
+            "`matching` mode."
         ),
     }
 
