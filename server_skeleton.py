@@ -175,9 +175,16 @@ def refusal(code: ToolErrorCode, source: ConstraintSource, **fields: Any) -> Dic
     """
     Build a refusal of the caller's input.
 
-    Every refusal goes through here so that naming the constraint's source is
-    part of constructing one, not something to remember: a bound this service
-    imposes must never read as something the server would reject.
+    Prefer this over a dict literal in new code: it makes naming the
+    constraint's source part of constructing a refusal rather than something
+    to remember, and a bound this service imposes must never read as something
+    the server would reject.
+
+    It is NOT yet the only way refusals are built — most predate it and still
+    use dict literals with the field spelled out. What actually enforces the
+    invariant today is the offline suite, which checks the field on every
+    refusal it asserts. Converting the remaining sites is worth doing and is
+    listed as follow-up work, not quietly assumed done.
     """
     return {"error": code.value, "constraint": source.value, **fields}
 
@@ -2051,7 +2058,7 @@ def get_file_record(dataset: str, release: str, filename: str) -> Dict[str, Any]
 
 
 # ----------------------------------------------------------------------------
-# Tier 3 catalogs: Gaia DR2, WISE AllWISE, GALEX GASC
+# Further catalogs: WISE AllWISE, GALEX GASC
 #
 # Every one of these sends explicit `columns`. Left to itself the API runs
 # SELECT *, and the strict response schemas (additionalProperties:false over a
@@ -2095,15 +2102,12 @@ def _twomass_uniqueid_error(uniqueid: str) -> Optional[Dict[str, Any]]:
 
     `TwoMASSDataset.filenameUniqueIDtoRelativePath` does an unguarded
     `uniqueid.split(".")` into three names and an `int()` on the last, so a
-    malformed value is a 500 rather than an answer.
+    wrong part count or a non-numeric scan is a 500 rather than an answer.
+    The rest of the canonical format it accepts and quietly matches nothing
+    against — "abcdefgh.x.55" becomes the path "cdefghx/s055/image" — which is
+    this service's reason to refuse it, not the server's, and is labelled so.
     """
     parts = uniqueid.split(".")
-
-    # What the server actually fails on: filenameUniqueIDtoRelativePath does an
-    # unguarded three-way split and an int() on the scan number. Anything else
-    # it accepts — "abcdefgh.x.55" becomes "cdefghx/s055/image" and simply
-    # matches nothing — so the rest of the canonical format is our rule, not
-    # the server's, and is labelled that way.
     if len(parts) != 3:
         return refusal(
             ToolErrorCode.INVALID_ARGUMENT, ConstraintSource.SERVER,
@@ -2113,8 +2117,9 @@ def _twomass_uniqueid_error(uniqueid: str) -> Optional[Dict[str, Any]]:
                      "does not check and would fail on with a server error."))
 
     date, hemisphere, scan = parts
-    # ASCII digits only: str.isdigit() is true for characters like "²",
-    # which the server's int() then rejects with a 500.
+
+    # ASCII digits only: str.isdigit() is true for characters like "²", which
+    # the server's int() then rejects with a 500.
     if not re.fullmatch(r"[0-9]+", scan):
         return refusal(
             ToolErrorCode.INVALID_ARGUMENT, ConstraintSource.SERVER,
@@ -2123,39 +2128,30 @@ def _twomass_uniqueid_error(uniqueid: str) -> Optional[Dict[str, Any]]:
                      "The endpoint converts it without checking and would fail with a "
                      "server error."))
 
-    problem = None
-    if True:
-        if not re.fullmatch(r"[0-9]{8}", date):
-            problem = f"'{date}' is not an 8-digit yyyymmdd date"
-        elif hemisphere not in ("n", "s"):
-            problem = f"'{hemisphere}' is not a hemisphere ('n' or 's')"
-        elif len(scan) > MAX_SCAN_DIGITS:
-            # The server would convert this happily — it int()s the value and
-            # formats it with a MINIMUM width. This bound is ours, and is
-            # reported as ours.
-            return {
-                "error": ToolErrorCode.INVALID_ARGUMENT.value,
-                "constraint": ConstraintSource.CLIENT_POLICY.value,
-                "field": "uniqueid",
-                "value": uniqueid,
-                "message": (
-                    f"The scan number in {uniqueid!r} is {len(scan)} digits. The server "
-                    f"would accept it; this service declines to send more than "
-                    f"{MAX_SCAN_DIGITS}, as no 2MASS scan number is remotely that large "
-                    "and it is far more likely to be a mistake."
-                ),
-            }
-    if problem is None:
+    if len(scan) > MAX_SCAN_DIGITS:
+        # The server would convert this happily — it int()s the value and
+        # formats it with a MINIMUM width. This bound is ours, and says so.
+        return refusal(
+            ToolErrorCode.INVALID_ARGUMENT, ConstraintSource.CLIENT_POLICY,
+            field="uniqueid", value=uniqueid,
+            message=(f"The scan number in {uniqueid!r} is {len(scan)} digits. The server "
+                     f"would accept it; this service declines to send more than "
+                     f"{MAX_SCAN_DIGITS}, as no 2MASS scan number is remotely that large "
+                     "and it is far more likely to be a mistake."))
+
+    if re.fullmatch(r"[0-9]{8}", date) and hemisphere in ("n", "s"):
         return None
+
+    problem = (f"'{date}' is not an 8-digit yyyymmdd date"
+               if not re.fullmatch(r"[0-9]{8}", date)
+               else f"'{hemisphere}' is not a hemisphere ('n' or 's')")
     return refusal(
         ToolErrorCode.INVALID_ARGUMENT, ConstraintSource.CLIENT_POLICY,
         field="uniqueid", value=uniqueid,
-        message=(
-            f"A 2MASS uniqueid is yyyymmdd.hemisphere.scan, e.g. '19980420.n.55'; "
-            f"{uniqueid!r} is not ({problem}). The endpoint would accept it and simply "
-            "match nothing, which reads as 'no such file' rather than 'malformed "
-            "identifier', so it is refused here instead."
-        ))
+        message=(f"A 2MASS uniqueid is yyyymmdd.hemisphere.scan, e.g. '19980420.n.55'; "
+                 f"{uniqueid!r} is not ({problem}). The endpoint would accept it and "
+                 "simply match nothing, which reads as 'no such file' rather than "
+                 "'malformed identifier', so it is refused here instead."))
 
 
 def _filename_search_admission_error(
@@ -2194,13 +2190,14 @@ def _filename_search_admission_error(
     if "%" in wildcard_free:
         return {
             "error": ToolErrorCode.INVALID_ARGUMENT.value,
-            "constraint": ConstraintSource.SERVER.value,
+            "constraint": ConstraintSource.CLIENT_POLICY.value,
             "field": "filename",
             "value": filename,
             "message": (
-                "`filename` may not contain '%'. The endpoint puts it straight into a "
-                "SQL LIKE pattern without escaping, so it is a match-anything wildcard: "
-                "a filename of nothing but '%' would match the whole archive."
+                "`filename` may not contain '%'. The server's schema allows it and the "
+                "endpoint would run it — as a SQL LIKE wildcard, because the value is "
+                "interpolated unescaped, so a filename of nothing but '%' matches the "
+                "whole archive. This service declines to send one."
             ),
         }
 

@@ -420,9 +420,15 @@ def offline_invalid(r: Results) -> None:
         r.error_is("filename search: too-short filename",
                    server_skeleton.filename_search("abc"),
                    ToolErrorCode.VALIDATION_FAILED)
+        wildcard_refusal = server_skeleton.filename_search("%" * 16, dataset="2mass")
         r.error_is("filename search: a filename of LIKE wildcards refused",
-                   server_skeleton.filename_search("%" * 16, dataset="2mass"),
-                   ToolErrorCode.INVALID_ARGUMENT)
+                   wildcard_refusal, ToolErrorCode.INVALID_ARGUMENT)
+        # The server's schema allows '%' and the endpoint would run it, so
+        # this is our rule, not one of the server's. `error_is` only checks
+        # that a source is named; which source is asserted here.
+        r.equal("filename search: the '%' refusal is labelled client policy, not a server rule",
+                wildcard_refusal.get("constraint"),
+                server_skeleton.ConstraintSource.CLIENT_POLICY.value)
         r.error_is("filename search: underscores do not count toward the prefix length",
                    server_skeleton.filename_search("_" * 16, dataset="2mass"),
                    ToolErrorCode.INVALID_ARGUMENT)
