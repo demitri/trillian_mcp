@@ -134,8 +134,11 @@ and vice versa.
 > overnight maintenance. The live test suite skipped itself as designed and
 > every claim here rests on the offline suite, which covers argument handling,
 > client-side bounds, schema validation and the exact request each tool would
-> send. The tools' behaviour against a live server has not been re-confirmed;
-> run `python3 demo_tests.py` once the API is back.
+> send. The tools' behaviour against a live server has not been re-confirmed.
+>
+> The service will not come back on its own — it needs restarting by hand on
+> the MSU host. Once it is up, `python3 demo_tests.py` runs the live suite
+> (and skips it, with the reason, if the server still does not answer).
 
 ## Known server-side limitations
 
