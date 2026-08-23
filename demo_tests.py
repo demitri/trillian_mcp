@@ -390,6 +390,13 @@ def offline_invalid(r: Results) -> None:
         r.error_is("images containing point: limit above the server's silent clamp refused",
                    server_skeleton.images_containing_point(ra="10d", dec="10d", limit=9000),
                    ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("file cone: an empty datasets list is refused, not dropped",
+                   server_skeleton.file_cone_search(ra="10d", dec="10d", radius="0.01",
+                                                    datasets=" , , "),
+                   ToolErrorCode.INVALID_ARGUMENT)
+        r.error_is("images containing point: an empty channels list is refused",
+                   server_skeleton.images_containing_point(ra="10d", dec="10d", channels=","),
+                   ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("images containing point: dec out of range",
                    server_skeleton.images_containing_point(ra="10d", dec="120d"),
                    ToolErrorCode.VALIDATION_FAILED)
@@ -482,6 +489,24 @@ def offline_invalid(r: Results) -> None:
         result = server_skeleton.list_datasets()
     r.error_is("list_datasets: missing /registry reported as endpoint_unavailable", result,
                ToolErrorCode.ENDPOINT_UNAVAILABLE)
+    server_skeleton._REGISTRY_CACHE.clear()
+
+    # A body that is not JSON must be reported as such, not as a missing route
+    # and not as the endpoint's own error envelope.
+    with recording(status=404, data={"error": ToolErrorCode.NON_JSON_RESPONSE.value,
+                                     "text": "<html>404</html>"}):
+        result = server_skeleton.resolve_scidd("scidd:/astro/data/gaia/dr2/source/4295806720")
+    r.error_is("resolve: a non-JSON body is reported as non_json_response", result,
+               ToolErrorCode.NON_JSON_RESPONSE)
+    r.check("resolve: the non-JSON body is included verbatim",
+            result.get("text") == "<html>404</html>", json.dumps(result)[:200])
+
+    server_skeleton._REGISTRY_CACHE.clear()
+    with recording(status=200, data={"error": ToolErrorCode.NON_JSON_RESPONSE.value,
+                                     "text": "<html>hello</html>"}):
+        result = server_skeleton.list_datasets()
+    r.error_is("list_datasets: a non-JSON body is reported as non_json_response", result,
+               ToolErrorCode.NON_JSON_RESPONSE)
     server_skeleton._REGISTRY_CACHE.clear()
 
     # A transport failure must surface as a named error, never as a traceback

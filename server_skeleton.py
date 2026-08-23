@@ -250,6 +250,28 @@ def _http(method: str, path: str, **kwargs: Any) -> ToolResult:
     return ToolResult(status=resp.status_code, data=payload)
 
 
+def _is_non_json(payload: Any) -> bool:
+    """True for the marker _http substitutes when a response body is not JSON."""
+    return (isinstance(payload, dict)
+            and payload.get("error") == ToolErrorCode.NON_JSON_RESPONSE.value
+            and "text" in payload)
+
+
+def _non_json_error(result: ToolResult, path: str) -> Dict[str, Any]:
+    return {
+        "error": ToolErrorCode.NON_JSON_RESPONSE.value,
+        "endpoint": path,
+        "http_status": result.status,
+        "text": result.data.get("text"),
+        "message": (
+            f"{path} answered HTTP {result.status} with a body that is not JSON. "
+            "Something other than the Trillian API may be answering at "
+            f"{TRILLIAN_BASE_URL} (a proxy or error page). The body is included "
+            "verbatim; it is not an empty result."
+        ),
+    }
+
+
 def _request(path: str, params: Dict[str, Any]) -> ToolResult:
     return _http("GET", path, params=params)
 
@@ -277,10 +299,12 @@ def tool(func):
     """
     Mark a function as a tool entry point.
 
-    Converts a :class:`TransportError` — and only that — into the structured
-    ``request_failed`` result, so a dead or unreachable server reads as a named
-    failure the model can report instead of an MCP-level traceback. Every other
-    exception propagates: a bug here must not be laundered into a tool result.
+    Converts two named exceptions into structured results — a
+    :class:`TransportError` (a dead or unreachable server, which should read as
+    a named failure rather than an MCP-level traceback) and an
+    :class:`EmptyListArgument` (a restriction argument that contained nothing).
+    Every other exception propagates: a bug here must not be laundered into a
+    tool result.
     """
 
     @functools.wraps(func)
@@ -289,6 +313,18 @@ def tool(func):
             return func(*args, **kwargs)
         except TransportError as exc:
             return _transport_error(exc)
+        except EmptyListArgument as exc:
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "field": exc.field,
+                "value": exc.value,
+                "message": (
+                    f"`{exc.field}` was given as {exc.value!r}, which names nothing. "
+                    "It is a restriction, so running the search without it would return "
+                    "more than was asked for; give a comma-separated list, or omit the "
+                    "argument to search everything deliberately."
+                ),
+            }
 
     return wrapper
 
@@ -316,6 +352,10 @@ def _endpoint_unavailable(result: ToolResult, path: str) -> Optional[Dict[str, A
     would report a genuine "not found" as a misconfiguration.
     """
     if result.status not in (404, 405):
+        return None
+    if _is_non_json(result.data):
+        # Not a Falcon 404 body and not an endpoint error either; the caller
+        # reports it as non_json_response rather than guessing between them.
         return None
     if isinstance(result.data, dict) and "error" in result.data:
         return None
@@ -532,6 +572,9 @@ def _registry() -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
         _REGISTRY_CACHE[cache_key] = unavailable
         return None, unavailable
 
+    if _is_non_json(result.data):
+        return None, _non_json_error(result, "/registry")
+
     if result.status != 200:
         # Not cached: a 5xx is a server condition that may clear.
         return None, {
@@ -584,6 +627,9 @@ def resolve_scidd(scidd: str) -> Dict[str, Any]:
     unavailable = _endpoint_unavailable(result, "/resolve")
     if unavailable:
         return unavailable
+
+    if _is_non_json(result.data):
+        return _non_json_error(result, "/resolve")
 
     if isinstance(result.data, dict) and "error" in result.data and result.status != 200:
         return _resolution_error(result)
@@ -938,7 +984,7 @@ def file_cone_search(
     radius_value = _radius_for_file_cone_search(radius, default_unit=u.deg)
 
     params: Dict[str, Any] = {"ra": ra_deg, "dec": dec_deg, "radius": radius_value}
-    dataset_list = _csv_list(datasets)
+    dataset_list = _csv_list(datasets, "datasets")
     if dataset_list:
         params["datasets"] = dataset_list
     if filename_filter:
@@ -1070,11 +1116,29 @@ def _parse_json_argument(field: str, text: str, expected: str) -> Tuple[Any, Opt
         }
 
 
-def _csv_list(value: Optional[str]) -> Optional[List[str]]:
-    if not value:
+class EmptyListArgument(ValueError):
+    """A comma-separated argument was given but contained no usable items."""
+
+    def __init__(self, field: str, value: str) -> None:
+        super().__init__(field)
+        self.field = field
+        self.value = value
+
+
+def _csv_list(value: Optional[str], field: str = "argument") -> Optional[List[str]]:
+    """
+    Split a comma-separated tool argument, or None if it was not given.
+
+    A value that is present but yields nothing (",", " , ") raises rather than
+    returning None: these arguments are restrictions, and dropping one would
+    quietly run a broader search than the caller asked for.
+    """
+    if value is None:
         return None
     items = [item.strip() for item in value.split(",") if item.strip()]
-    return items or None
+    if not items:
+        raise EmptyListArgument(field, value)
+    return items
 
 
 @tool
@@ -1101,8 +1165,8 @@ def images_containing_point(
                 "value": exc.value, "question": exc.question}
 
     params: Dict[str, Any] = {"ra": ra_deg, "dec": dec_deg}
-    dataset_list = _csv_list(datasets)
-    channel_list = _csv_list(channels)
+    dataset_list = _csv_list(datasets, "datasets")
+    channel_list = _csv_list(channels, "channels")
     if dataset_list:
         params["datasets"] = dataset_list
     if channel_list:
@@ -1165,8 +1229,8 @@ def images_in_polygon(
         return error
 
     body: Dict[str, Any] = {"polygon": vertices}
-    dataset_list = _csv_list(datasets)
-    channel_list = _csv_list(channels)
+    dataset_list = _csv_list(datasets, "datasets")
+    channel_list = _csv_list(channels, "channels")
     if dataset_list:
         body["datasets"] = dataset_list
     if channel_list:
@@ -1335,7 +1399,7 @@ def fits_header_search(
     for field, raw in (("returned_keywords", returned_keywords),
                        ("datasets", datasets),
                        ("channels", channels)):
-        items = _csv_list(raw)
+        items = _csv_list(raw, field)
         if items:
             body[field] = items
     if limit is not None:
