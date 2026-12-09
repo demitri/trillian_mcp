@@ -120,6 +120,8 @@ class ToolErrorCode(str, Enum):
     #: the server's own request schema rejects a request the endpoint documents
     #: as legal — the caller did nothing wrong and cannot fix it by retrying
     SERVER_SCHEMA_DEFECT = "server_schema_defect"
+    #: the tool's catalog is no longer served; `replacement` names the tool to use
+    CATALOG_RETIRED = "catalog_retired"
 
 
 class ConstraintSource(str, Enum):
@@ -162,7 +164,7 @@ class AngleParseError(ValueError):
 #: `constraint` naming why (see ConstraintSource); the offline tests enforce
 #: it. The remaining codes describe an outcome rather than a refusal —
 #: request_failed, endpoint_unavailable, non_json_response, resolution_failed,
-#: server_schema_defect — and carry no constraint.
+#: server_schema_defect, catalog_retired — and carry no constraint.
 INPUT_REFUSAL_CODES = frozenset({
     ToolErrorCode.VALIDATION_FAILED,
     ToolErrorCode.INVALID_ARGUMENT,
@@ -1132,8 +1134,39 @@ def two_mass_lookup(
     return _envelope(result, path)
 
 
+#: Catalogs the server no longer serves, mapped to the tool that replaces them.
+RETIRED_TOOL_REPLACEMENTS = {
+    "gaia_edr3_cone_search": "gaia_dr3_cone_search",
+    "gaia_edr3_lookup": "gaia_dr3_lookup",
+}
+
+
+def _retired_tool_error(tool_name: str) -> Dict[str, Any]:
+    replacement = RETIRED_TOOL_REPLACEMENTS[tool_name]
+    return {
+        "error": ToolErrorCode.CATALOG_RETIRED.value,
+        "tool": tool_name,
+        "replacement": replacement,
+        "message": (
+            f"{tool_name} is retired: the Gaia EDR3 table was dropped from the Trillian "
+            f"server, so no request was sent. Use {replacement} (Gaia DR3) with the same "
+            "arguments."
+        ),
+    }
+
+
 @tool
 def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] = None) -> Dict[str, Any]:
+    return _retired_tool_error("gaia_edr3_cone_search")
+
+
+@tool
+def gaia_edr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str, Any]:
+    return _retired_tool_error("gaia_edr3_lookup")
+
+
+@tool
+def gaia_dr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] = None) -> Dict[str, Any]:
     if columns is None:
         columns = DEFAULT_GAIA_COLUMNS
     ra_deg = _parse_ra(ra)
@@ -1155,15 +1188,15 @@ def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str]
 
     if column_list:
         column_error = _unknown_columns_error(
-            "gaia/edr3/gaia_edr3_cone_search_request.json",
+            "gaia/dr3/gaia_dr3_cone_search_request.json",
             column_list,
-            "Gaia EDR3 (source)",
-            'Call get_catalog_columns("gaia", "source", release="edr3") for the real names.',
+            "Gaia DR3 (source)",
+            'Call get_catalog_columns("gaia", "source", release="dr3") for the real names.',
         )
         if column_error:
             return column_error
 
-    validation_error = _validate("gaia/edr3/gaia_edr3_cone_search_request.json", params)
+    validation_error = _validate("gaia/dr3/gaia_dr3_cone_search_request.json", params)
     if validation_error:
         return validation_error
 
@@ -1171,13 +1204,13 @@ def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str]
     if column_param:
         params["columns"] = column_param
 
-    path = "/astro/data/gaia/edr3/source_catalog/cone-search"
+    path = "/astro/data/gaia/dr3/source_catalog/cone-search"
     result = _request(path, params)
     return _envelope(result, path)
 
 
 @tool
-def gaia_edr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str, Any]:
+def gaia_dr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str, Any]:
     try:
         source_id_int = int(source_id)
     except ValueError:
@@ -1190,27 +1223,27 @@ def gaia_edr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str,
 
     if columns is None:
         columns = DEFAULT_GAIA_COLUMNS
-    request_data: Dict[str, Any] = {"release": "edr3", "source_id": source_id_int}
+    request_data: Dict[str, Any] = {"release": "dr3", "source_id": source_id_int}
     column_list = _parse_columns(columns)
     if column_list:
         request_data["columns"] = column_list
 
     if column_list:
         column_error = _unknown_columns_error(
-            "gaia/edr3/gaia_edr3_source_id_request.json",
+            "gaia/dr3/gaia_dr3_source_id_request.json",
             column_list,
-            "Gaia EDR3 (source)",
-            'Call get_catalog_columns("gaia", "source", release="edr3") for the real names.',
+            "Gaia DR3 (source)",
+            'Call get_catalog_columns("gaia", "source", release="dr3") for the real names.',
         )
         if column_error:
             return column_error
 
-    validation_error = _validate("gaia/edr3/gaia_edr3_source_id_request.json", request_data)
+    validation_error = _validate("gaia/dr3/gaia_dr3_source_id_request.json", request_data)
     if validation_error:
         return validation_error
 
     column_param = _columns_param(column_list)
-    path = f"/astro/data/gaia/edr3/{source_id_int}"
+    path = f"/astro/data/gaia/dr3/{source_id_int}"
     if column_param:
         path = f"{path}/dm/{_path_segment('columns', column_param, safe=',')}"
 

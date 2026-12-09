@@ -19,6 +19,8 @@ from server_skeleton import (
     file_metadata as file_metadata_impl,
     filename_search as filename_search_impl,
     fits_header_search as fits_header_search_impl,
+    gaia_dr3_cone_search as gaia_dr3_cone_search_impl,
+    gaia_dr3_lookup as gaia_dr3_lookup_impl,
     gaia_edr3_cone_search as gaia_edr3_cone_search_impl,
     gaia_edr3_lookup as gaia_edr3_lookup_impl,
     galex_gasc_lookup as galex_gasc_lookup_impl,
@@ -83,19 +85,36 @@ def two_mass_lookup(designation: str, columns: str | None = None, release: str =
 
 
 @mcp.tool()
+def gaia_dr3_cone_search(
+    ra: str,
+    dec: str,
+    radius: str,
+    columns: str | None = None,
+) -> dict:
+    """Cone search the Gaia DR3 source catalog. Use strings for ra/dec; include the sign for dec (e.g. -23:20:36). If columns is omitted a useful default set (source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag) is returned; pass a comma-separated list to request others."""
+    return gaia_dr3_cone_search_impl(ra=ra, dec=dec, radius=radius, columns=columns)
+
+
+@mcp.tool()
+def gaia_dr3_lookup(source_id: str, columns: str | None = None) -> dict:
+    """Lookup a single Gaia DR3 source by source_id."""
+    return gaia_dr3_lookup_impl(source_id=source_id, columns=columns)
+
+
+@mcp.tool()
 def gaia_edr3_cone_search(
     ra: str,
     dec: str,
     radius: str,
     columns: str | None = None,
 ) -> dict:
-    """Cone search the Gaia EDR3 source catalog. Use strings for ra/dec; include the sign for dec (e.g. -23:20:36). If columns is omitted a useful default set (source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag) is returned; pass a comma-separated list to request others."""
+    """RETIRED: the Gaia EDR3 table was dropped from the server. Always returns a catalog_retired error naming gaia_dr3_cone_search, the replacement; sends no request."""
     return gaia_edr3_cone_search_impl(ra=ra, dec=dec, radius=radius, columns=columns)
 
 
 @mcp.tool()
 def gaia_edr3_lookup(source_id: str, columns: str | None = None) -> dict:
-    """Lookup a single Gaia EDR3 source by source_id."""
+    """RETIRED: the Gaia EDR3 table was dropped from the server. Always returns a catalog_retired error naming gaia_dr3_lookup, the replacement; sends no request."""
     return gaia_edr3_lookup_impl(source_id=source_id, columns=columns)
 
 

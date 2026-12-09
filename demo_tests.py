@@ -209,20 +209,32 @@ def offline_valid(r: Results) -> None:
     r.equal("2mass lookup: path", call["path"], "/astro/data/2mass/allsky/00390556+0003277/dm/ra,dec")
 
     with recording() as rec:
-        server_skeleton.gaia_edr3_cone_search(ra="12h34m22s", dec="-34.56d", radius="70 arcsec",
+        server_skeleton.gaia_dr3_cone_search(ra="12h34m22s", dec="-34.56d", radius="70 arcsec",
                                               columns="source_id,ra,dec")
         call = rec.call
-    r.equal("gaia edr3 cone: path", call["path"],
-            "/astro/data/gaia/edr3/source_catalog/cone-search")
-    r.equal("gaia edr3 cone: columns joined", call["params"]["columns"], "source_id,ra,dec")
-    r.check("gaia edr3 cone: hours converted", abs(call["params"]["ra"] - 188.5916667) < 1e-4,
+    r.equal("gaia dr3 cone: path", call["path"],
+            "/astro/data/gaia/dr3/source_catalog/cone-search")
+    r.equal("gaia dr3 cone: columns joined", call["params"]["columns"], "source_id,ra,dec")
+    r.check("gaia dr3 cone: hours converted", abs(call["params"]["ra"] - 188.5916667) < 1e-4,
             call["params"]["ra"])
 
     with recording() as rec:
-        server_skeleton.gaia_edr3_lookup("4038848092638268032", columns="ra,dec")
+        server_skeleton.gaia_dr3_lookup("4038848092638268032", columns="ra,dec")
         call = rec.call
-    r.equal("gaia edr3 lookup: path", call["path"],
-            "/astro/data/gaia/edr3/4038848092638268032/dm/ra,dec")
+    r.equal("gaia dr3 lookup: path", call["path"],
+            "/astro/data/gaia/dr3/4038848092638268032/dm/ra,dec")
+
+    # The retired EDR3 tools send nothing and name their replacement.
+    for name, args, replacement in [
+        ("gaia_edr3_cone_search", dict(ra="12h34m22s", dec="-34.56d", radius="70 arcsec"),
+         "gaia_dr3_cone_search"),
+        ("gaia_edr3_lookup", dict(source_id="4038848092638268032"), "gaia_dr3_lookup"),
+    ]:
+        with recording() as rec:
+            result = getattr(server_skeleton, name)(**args)
+        r.equal(f"{name}: retired error", result.get("error"), "catalog_retired")
+        r.equal(f"{name}: names the DR3 replacement", result.get("replacement"), replacement)
+        r.equal(f"{name}: sends no request", rec.calls, [])
 
     # Mirrors of the 2MASS assertion: all four /dm/ sites are structurally the
     # same, and two of them were left unwrapped when the escaping went in.
@@ -457,11 +469,11 @@ def offline_invalid(r: Results) -> None:
         r.error_is("2mass lookup: malformed designation",
                    server_skeleton.two_mass_lookup("not-a-designation"),
                    ToolErrorCode.VALIDATION_FAILED)
-        r.error_is("gaia edr3 lookup: non-integer source_id",
-                   server_skeleton.gaia_edr3_lookup("abc"),
+        r.error_is("gaia dr3 lookup: non-integer source_id",
+                   server_skeleton.gaia_dr3_lookup("abc"),
                    ToolErrorCode.VALIDATION_FAILED)
-        r.error_is("gaia edr3 lookup: out-of-range source_id",
-                   server_skeleton.gaia_edr3_lookup("12"),
+        r.error_is("gaia dr3 lookup: out-of-range source_id",
+                   server_skeleton.gaia_dr3_lookup("12"),
                    ToolErrorCode.VALIDATION_FAILED)
         r.error_is("wise lookup: malformed designation",
                    server_skeleton.wise_allwise_lookup("J1234"),
@@ -631,8 +643,8 @@ def offline_invalid(r: Results) -> None:
                        server_skeleton.fits_header_search(value=bad, value_operator="greater than"),
                        ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("catalog search: columns=\"\" refused (only omission means default)",
-                   server_skeleton.gaia_edr3_cone_search(ra="10d", dec="10d", radius="10 arcsec",
-                                                         columns=""),
+                   server_skeleton.gaia_dr3_cone_search(ra="10d", dec="10d", radius="10 arcsec",
+                                                        columns=""),
                    ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("header search: keyword_operator without a keyword refused",
                    server_skeleton.fits_header_search(keyword_operator="contains", value="x",
@@ -1020,15 +1032,16 @@ def consistency(r: Results) -> None:
     columns_baselines = {
         "two_mass_cone_search": dict(ra="10d", dec="10d", radius="9 arcsec"),
         "two_mass_lookup": dict(designation="00390556+0003277"),
-        "gaia_edr3_cone_search": dict(ra="10d", dec="10d", radius="9 arcsec"),
-        "gaia_edr3_lookup": dict(source_id="4038848092638268032"),
+        "gaia_dr3_cone_search": dict(ra="10d", dec="10d", radius="9 arcsec"),
+        "gaia_dr3_lookup": dict(source_id="4038848092638268032"),
         "wise_allwise_cone_search": dict(ra="10d", dec="10d", radius="9 arcsec"),
         "wise_allwise_lookup": dict(designation="J234939.38-430146.9"),
         "galex_gasc_lookup": dict(ggoid="2554106137793265665"),
         "galex_gasc_region_query": dict(region="[[10,10],[10,11],[11,11]]"),
     }
+    # Retired tools keep their signature but never build a request.
     takes_columns = {
-        name for name in implementations
+        name for name in implementations - set(server_skeleton.RETIRED_TOOL_REPLACEMENTS)
         if "columns" in inspect.signature(getattr(server_skeleton, name).__wrapped__).parameters
     }
     r.equal("every tool taking `columns` has a default-columns baseline",
@@ -1157,13 +1170,13 @@ def live(r: Results) -> None:
     r.check("live 2mass lookup", result.get("status") == 200 and isinstance(result.get("data"), dict),
             json.dumps(result)[:300])
 
-    result = show("Gaia EDR3 cone search", server_skeleton.gaia_edr3_cone_search(
+    result = show("Gaia DR3 cone search", server_skeleton.gaia_dr3_cone_search(
         ra="12h34m22s", dec="-34.56d", radius="70 arcsec", columns="source_id,ra,dec"))
-    r.check("live gaia edr3 cone", result.get("status") == 200, json.dumps(result)[:300])
+    r.check("live gaia dr3 cone", result.get("status") == 200, json.dumps(result)[:300])
 
-    result = show("Gaia EDR3 lookup",
-                  server_skeleton.gaia_edr3_lookup("4038848092638268032", columns="ra,dec"))
-    r.check("live gaia edr3 lookup", result.get("status") == 200, json.dumps(result)[:300])
+    result = show("Gaia DR3 lookup",
+                  server_skeleton.gaia_dr3_lookup("4038848092638268032", columns="ra,dec"))
+    r.check("live gaia dr3 lookup", result.get("status") == 200, json.dumps(result)[:300])
 
     # Tier 1: succeeds on a branch server, endpoint_unavailable on production.
     # Both are correct answers, so both pass; anything else is a failure.

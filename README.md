@@ -43,8 +43,10 @@ assumption — the model relays it, the user decides:
 
 | Tool | What it does |
 |---|---|
-| `gaia_edr3_cone_search` | Cone search the Gaia EDR3 source catalog † |
-| `gaia_edr3_lookup` | Look up a single Gaia EDR3 source by `source_id` † |
+| `gaia_dr3_cone_search` | Cone search the Gaia DR3 source catalog |
+| `gaia_dr3_lookup` | Look up a single Gaia DR3 source by `source_id` |
+| `gaia_edr3_cone_search` | Retired: returns a `catalog_retired` error naming `gaia_dr3_cone_search` † |
+| `gaia_edr3_lookup` | Retired: returns a `catalog_retired` error naming `gaia_dr3_lookup` † |
 | `two_mass_cone_search` | Cone search the 2MASS point source catalog |
 | `two_mass_lookup` | Look up a single 2MASS source by designation |
 | `wise_allwise_cone_search` | Cone search the WISE AllWISE source catalog |
@@ -73,10 +75,10 @@ assumption — the model relays it, the user decides:
 | `list_datasets` | The registered datasets, releases (with frozen flags) and catalogs |
 | `get_catalog_columns` | A catalog's real column names and types |
 
-† Gaia EDR3 is slated to be replaced by DR3 before release; these two tools
-will be re-pointed at that ingest. No DR2 tools are offered, for the same
-reason — DR2's future is undecided and there is no sense building a surface
-for a catalog that may go away.
+† The Gaia EDR3 table was dropped from the server; the two EDR3 tools stay
+registered so a call gets a pointer to DR3, and send no request. No DR2 tools
+are offered: DR2's future is undecided and there is no sense building a
+surface for a catalog that may go away.
 
 Coordinates accept astronomer-friendly strings (`83.633d`, `05h34m32s`,
 `-23:20:36`); inputs are normalized and validated against JSON schemas before
@@ -222,7 +224,7 @@ Then ask about the sky.
 ## Trying it without an MCP client
 
 ```sh
-python3 demo_cli.py gaia-edr3-cone-search --ra "83.633d" --dec="+22.0145d" --radius "3m"
+python3 demo_cli.py gaia-dr3-cone-search --ra "83.633d" --dec="+22.0145d" --radius "3m"
 python3 demo_cli.py --help    # one subcommand per tool
 
 python3 demo_tests.py           # offline checks, plus live ones if the server answers

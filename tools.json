@@ -114,8 +114,39 @@
       }
     },
     {
+      "name": "gaia_dr3_cone_search",
+      "description": "Cone search the Gaia DR3 source catalog. Parameters accept astronomer-friendly strings and are normalized by the service.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ra": {
+            "type": "string",
+            "description": "Right ascension (e.g., 12.5d, 12h34m23s, 12:34:33)"
+          },
+          "dec": {
+            "type": "string",
+            "description": "Declination (e.g., -23.3d, -23:20:36)"
+          },
+          "radius": {
+            "type": "string",
+            "description": "Search radius (e.g., 70 arcsec, 0.01 deg, 2')"
+          },
+          "columns": {
+            "type": "string",
+            "description": "Comma-separated Gaia DR3 columns to return"
+          }
+        },
+        "required": [
+          "ra",
+          "dec",
+          "radius"
+        ]
+      }
+    },
+    {
       "name": "gaia_edr3_cone_search",
-      "description": "Cone search the Gaia EDR3 source catalog. Parameters accept astronomer-friendly strings and are normalized by the service.",
+      "description": "RETIRED: the Gaia EDR3 table was dropped from the server. Always returns a catalog_retired error naming gaia_dr3_cone_search, the replacement; sends no request.",
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
@@ -145,8 +176,29 @@
       }
     },
     {
+      "name": "gaia_dr3_lookup",
+      "description": "Lookup a single Gaia DR3 source by source_id.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "description": "Gaia DR3 source_id"
+          },
+          "columns": {
+            "type": "string",
+            "description": "Comma-separated Gaia DR3 columns to return"
+          }
+        },
+        "required": [
+          "source_id"
+        ]
+      }
+    },
+    {
       "name": "gaia_edr3_lookup",
-      "description": "Lookup a single Gaia EDR3 source by source_id.",
+      "description": "RETIRED: the Gaia EDR3 table was dropped from the server. Always returns a catalog_retired error naming gaia_dr3_lookup, the replacement; sends no request.",
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
