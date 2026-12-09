@@ -1,7 +1,10 @@
 #!/usr/bin/env python
 """Unit test of the drift comparator (offline; runs with plain python or pytest)."""
 
-from schema_drift import ABSENT, compare
+import tempfile
+from pathlib import Path
+
+from schema_drift import ABSENT, compare, find_drift
 
 
 def test_compare_lists_each_difference():
@@ -13,6 +16,15 @@ def test_compare_lists_each_difference():
         ("/properties/ra/minimum", ABSENT, 0),
     }
     assert compare(server, server) == []
+
+    # An absent or empty schema root must fail, not report "no drift".
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            find_drift(Path(tmp), "HEAD", Path(tmp) / "missing")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("empty vendored root passed silently")
 
 
 if __name__ == "__main__":

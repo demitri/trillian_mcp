@@ -115,8 +115,11 @@ def find_drift(server_repo: Path, ref: str, root: Path = VENDORED_ROOT) -> List[
     _git(server_repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
     server_files = set(_git(server_repo, "ls-tree", "-r", "--name-only", ref,
                             SERVER_SCHEMA_DIR).splitlines())
+    files = vendored_files(root)
+    if not files:
+        raise RuntimeError(f"no vendored schemas found under {root}")
     drift: List[Drift] = []
-    for rel in vendored_files(root):
+    for rel in files:
         vendored = json.loads((root / rel).read_text())
         server_path = f"{SERVER_SCHEMA_DIR}/{rel}"
         if server_path not in server_files:
