@@ -17,14 +17,16 @@ def test_compare_lists_each_difference():
     }
     assert compare(server, server) == []
 
-    # An absent or empty schema root must fail, not report "no drift".
+    # An absent or empty schema root must fail, not report "no drift". Use a
+    # valid git repo and ref so the git checks pass and only the guard can raise.
     with tempfile.TemporaryDirectory() as tmp:
-        try:
-            find_drift(Path(tmp), "HEAD", Path(tmp) / "missing")
-        except RuntimeError:
-            pass
-        else:
-            raise AssertionError("empty vendored root passed silently")
+        for root in (Path(tmp), Path(tmp) / "missing"):
+            try:
+                find_drift(Path(__file__).resolve().parent, "HEAD", root)
+            except RuntimeError as exc:
+                assert "no vendored schemas" in str(exc), exc
+            else:
+                raise AssertionError("empty vendored root passed silently")
 
 
 if __name__ == "__main__":
