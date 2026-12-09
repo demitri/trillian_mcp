@@ -475,6 +475,13 @@ def offline_invalid(r: Results) -> None:
         r.error_is("2mass lookup: malformed designation",
                    server_skeleton.two_mass_lookup("not-a-designation"),
                    ToolErrorCode.VALIDATION_FAILED)
+        for label, kw in (("negative radius", dict(ra="10d", dec="10d", radius="-1 arcsec")),
+                          ("ra below 0", dict(ra="-1d", dec="10d", radius="9 arcsec")),
+                          ("dec above 90", dict(ra="10d", dec="91d", radius="9 arcsec"))):
+            with recording() as rec:
+                res = server_skeleton.gaia_dr3_cone_search(**kw)
+            r.error_is(f"gaia dr3 cone: {label} refused", res, ToolErrorCode.INVALID_ARGUMENT)
+            r.equal(f"gaia dr3 cone: {label} sends no request", rec.calls, [])
         r.error_is("gaia dr3 lookup: non-integer source_id",
                    server_skeleton.gaia_dr3_lookup("abc"),
                    ToolErrorCode.VALIDATION_FAILED)

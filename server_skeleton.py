@@ -1173,6 +1173,19 @@ def gaia_dr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] 
     dec_deg = _parse_dec(dec)
     radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
 
+    # The server's DR3 schema spells its bounds minValue/maxValue, which JSON
+    # Schema ignores, so the vendored copy (kept identical to the server's)
+    # enforces none of them; they are checked here.
+    for field, value, low, high in (("ra", ra_deg, 0.0, 360.0), ("dec", dec_deg, -90.0, 90.0),
+                                    ("radius", radius_arcsec, 0.0, None)):
+        if value < low or (high is not None and value > high) or (field == "radius" and value == 0):
+            return refusal(
+                ToolErrorCode.INVALID_ARGUMENT, ConstraintSource.CLIENT_POLICY,
+                field=field, value=value,
+                message=(f"`{field}` = {value:g} is outside the valid range "
+                         f"({low:g} to {'unbounded' if high is None else format(high, 'g')}"
+                         f"{', exclusive of 0' if field == 'radius' else ''})."))
+
     radius_error = _radius_too_large_error(radius_arcsec)
     if radius_error:
         return radius_error
