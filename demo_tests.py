@@ -47,14 +47,16 @@ warnings.filterwarnings("ignore", category=FutureWarning, module=r"jsonschema.*"
 class Recorder:
     """Stands in for server_skeleton._http and records what it was asked to send."""
 
-    def __init__(self, status: int = 200, data: Any = None) -> None:
+    def __init__(self, status: int = 200, data: Any = None,
+                 more_results: Optional[str] = None) -> None:
         self.status = status
         self.data = [] if data is None else data
+        self.more_results = more_results
         self.calls: List[Dict[str, Any]] = []
 
     def __call__(self, method: str, path: str, **kwargs: Any) -> ToolResult:
         self.calls.append({"method": method, "path": path, **kwargs})
-        return ToolResult(status=self.status, data=self.data)
+        return ToolResult(status=self.status, data=self.data, more_results=self.more_results)
 
     @property
     def call(self) -> Dict[str, Any]:
@@ -98,8 +100,8 @@ class _Missing(dict):
 
 
 @contextlib.contextmanager
-def recording(status: int = 200, data: Any = None):
-    recorder = Recorder(status=status, data=data)
+def recording(status: int = 200, data: Any = None, more_results: Optional[str] = "false"):
+    recorder = Recorder(status=status, data=data, more_results=more_results)
     original = server_skeleton._http
     server_skeleton._http = recorder
     try:
@@ -299,13 +301,22 @@ def offline_valid(r: Results) -> None:
     r.equal("filename search: limit sent", call["params"]["limit"], 5)
     r.check("filename search: no `path` parameter is ever sent", "path" not in call["params"])
 
-    result = None
-    with recording(data=[{"scidd": "x"}] * 5):
-        result = server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits",
-                                                 dataset="2mass.allsky", limit=5)
+    fname = "aJ_asky_980420n_s055_0001.fits"
+    with recording(data=[{"scidd": "x"}] * 5, more_results="false"):
+        result = server_skeleton.filename_search(fname, dataset="2mass.allsky", limit=5)
     r.equal("filename search: reports the applied limit", result["limit_applied"], 5)
-    r.check("filename search: flags a result set that reaches the limit",
-            result.get("truncated") is True, json.dumps(result)[:200])
+    r.check("filename search: a full page with header false is not truncated",
+            result.get("more_results_available") is False and "truncated" not in result,
+            json.dumps(result)[:200])
+    with recording(data=[{"scidd": "x"}] * 2, more_results="true"):
+        result = server_skeleton.filename_search(fname, dataset="2mass.allsky", limit=5)
+    r.check("filename search: header true reports truncation even below the limit",
+            result.get("truncated") is True and result.get("more_results_available") is True,
+            json.dumps(result)[:200])
+    with recording(data=[{"scidd": "x"}] * 5, more_results=None):
+        result = server_skeleton.filename_search(fname, dataset="2mass.allsky", limit=5)
+    r.error_is("filename search: a missing more-results header is an error", result,
+               ToolErrorCode.MORE_RESULTS_UNKNOWN)
 
     with recording() as rec:
         server_skeleton.filename_search("aJ_asky_980420n_s055_0001.fits", dataset="2mass",
@@ -345,6 +356,21 @@ def offline_valid(r: Results) -> None:
                                            returned_keywords="EXPTIME,DATE-OBS",
                                            filename_contains="frame", limit=5)
         call = rec.call
+    with recording(data=[{"scidd": "x"}], more_results="true"):
+        result = server_skeleton.fits_header_search(value="SDSS 2.5-M", value_operator="is")
+    r.check("fits header search: header true reports truncation",
+            result.get("truncated") is True and result.get("more_results_available") is True,
+            json.dumps(result)[:200])
+    with recording(data=[{"scidd": "x"}], more_results="false"):
+        result = server_skeleton.fits_header_search(value="SDSS 2.5-M", value_operator="is")
+    r.check("fits header search: header false reports complete",
+            result.get("more_results_available") is False and "truncated" not in result,
+            json.dumps(result)[:200])
+    with recording(data=[{"scidd": "x"}], more_results=None):
+        result = server_skeleton.fits_header_search(value="SDSS 2.5-M", value_operator="is")
+    r.error_is("fits header search: a missing more-results header is an error", result,
+               ToolErrorCode.MORE_RESULTS_UNKNOWN)
+
     r.equal("fits header search: method", call["method"], "POST")
     r.equal("fits header search: single text clause", call["json"]["header_query"],
             [{"value": "SDSS 2.5-M", "value_operator": "is"}])

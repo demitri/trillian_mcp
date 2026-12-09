@@ -127,6 +127,7 @@ Three outcomes are distinguished, because they call for different responses:
 | `request_failed` | No HTTP response at all — DNS, TLS, timeout, refused. Names the URL and the underlying exception. | The server is down or unreachable. Nothing about the request is wrong. |
 | `endpoint_unavailable` | The server answered, but has no such route. | This build lacks the endpoint; for `/resolve` and `/registry`, point `TRILLIAN_BASE_URL` at the branch server. |
 | `non_json_response` | Something answered, but not with JSON. | Likely a proxy or error page in front of the API; the body is returned verbatim. |
+| `more_results_unknown` | A search route answered without a usable `X-Trillian-More-Results` header. | Whether the result was truncated is unknown; do not treat it as complete. |
 
 A server being down therefore never reads as "this endpoint does not exist",
 and vice versa.

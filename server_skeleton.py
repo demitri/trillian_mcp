@@ -122,6 +122,9 @@ class ToolErrorCode(str, Enum):
     SERVER_SCHEMA_DEFECT = "server_schema_defect"
     #: the tool's catalog is no longer served; `replacement` names the tool to use
     CATALOG_RETIRED = "catalog_retired"
+    #: a route that always sets X-Trillian-More-Results answered without a
+    #: usable value, so whether the result was truncated is unknown
+    MORE_RESULTS_UNKNOWN = "more_results_unknown"
 
 
 class ConstraintSource(str, Enum):
@@ -204,6 +207,8 @@ class AmbiguousUnitError(ValueError):
 class ToolResult:
     status: int
     data: Any
+    #: raw X-Trillian-More-Results response header; None when it was absent
+    more_results: Optional[str] = None
 
 
 class UnsafePathValue(ValueError):
@@ -439,6 +444,9 @@ class TransportError(Exception):
         self.cause = cause
 
 
+MORE_RESULTS_HEADER = "X-Trillian-More-Results"
+
+
 def _http(method: str, path: str, **kwargs: Any) -> ToolResult:
     url = f"{TRILLIAN_BASE_URL}{path}"
     try:
@@ -451,7 +459,8 @@ def _http(method: str, path: str, **kwargs: Any) -> ToolResult:
         payload = resp.json()
     except ValueError:
         payload = {"error": ToolErrorCode.NON_JSON_RESPONSE.value, "text": resp.text[:4000]}
-    return ToolResult(status=resp.status_code, data=payload)
+    return ToolResult(status=resp.status_code, data=payload,
+                      more_results=resp.headers.get(MORE_RESULTS_HEADER))
 
 
 def _is_non_json(payload: Any) -> bool:
@@ -491,6 +500,39 @@ def _envelope(result: ToolResult, path: str, **extra: Any) -> Dict[str, Any]:
     if _is_non_json(result.data):
         return _non_json_error(result, path)
     return {"status": result.status, "data": result.data, **extra}
+
+
+def _with_more_results(result: ToolResult, path: str, payload: Dict[str, Any],
+                       what: str) -> Dict[str, Any]:
+    """
+    Report truncation from X-Trillian-More-Results, which the route always sets
+    on success. A missing or unrecognised value is an error, never "false".
+    """
+    if not 200 <= result.status < 300:
+        return payload
+    header = None if result.more_results is None else result.more_results.strip().lower()
+    if header not in ("true", "false"):
+        return {
+            "error": ToolErrorCode.MORE_RESULTS_UNKNOWN.value,
+            "endpoint": path,
+            "http_status": result.status,
+            "header_value": result.more_results,
+            "message": (
+                f"{path} answered HTTP {result.status} without a usable "
+                f"{MORE_RESULTS_HEADER} header (got {result.more_results!r}), so it is "
+                f"unknown whether the {what} were truncated. Do not treat the result as "
+                "complete."
+            ),
+        }
+    more = header == "true"
+    payload["more_results_available"] = more
+    if more:
+        payload["truncated"] = True
+        payload["note"] = (
+            f"The server reports more {what} than were returned. Narrow the search "
+            "or raise `limit` (large limits are slow and memory-hungry on the server)."
+        )
+    return payload
 
 
 def _request(path: str, params: Dict[str, Any]) -> ToolResult:
@@ -1326,8 +1368,10 @@ def filename_search(
     here so client-side validation sees exactly what the server will.
 
     A ``limit`` is always sent (default ``DEFAULT_FILENAME_SEARCH_LIMIT``), and
-    the applied value is reported back in ``limit_applied`` with a ``truncated``
-    flag when the result reaches it — the cap is visible, never silent. Note
+    the applied value is reported back in ``limit_applied``. Truncation is read
+    from the server's X-Trillian-More-Results header and reported as
+    ``more_results_available`` (``truncated`` when true); a missing header is an
+    error, never "complete". Note
     that the limit bounds the RESPONSE only: the endpoint materializes every
     matching row before slicing, so a small limit is no protection for the
     server. That is what ``_filename_search_selectivity_error`` is for.
@@ -1401,14 +1445,7 @@ def filename_search(
     payload = _envelope(result, "/astro/data/filename-search", limit_applied=applied_limit)
     if "error" in payload:
         return payload
-    if isinstance(result.data, list) and len(result.data) >= applied_limit:
-        payload["truncated"] = True
-        payload["note"] = (
-            f"Exactly {applied_limit} records were returned, which is the requested "
-            "limit: there are probably more matches. Narrow the filename or raise "
-            "`limit` (large limits are slow and memory-hungry on the server)."
-        )
-    return payload
+    return _with_more_results(result, "/astro/data/filename-search", payload, "matches")
 
 
 # ----------------------------------------------------------------------------
@@ -2020,7 +2057,10 @@ def fits_header_search(
         return validation_error
 
     result = _request_post("/astro/data/fits-header-search", body)
-    return _envelope(result, "/astro/data/fits-header-search")
+    payload = _envelope(result, "/astro/data/fits-header-search")
+    if "error" in payload:
+        return payload
+    return _with_more_results(result, "/astro/data/fits-header-search", payload, "matches")
 
 
 @tool
