@@ -1307,6 +1307,109 @@ def gaia_dr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str, 
 
 
 @tool
+def gaia_dr4_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] = None,
+                         epoch: Optional[float] = None) -> Dict[str, Any]:
+    if columns is None:
+        columns = DEFAULT_GAIA_COLUMNS
+    ra_deg = _parse_ra(ra)
+    dec_deg = _parse_dec(dec)
+    radius_arcsec = _radius_to_arcsec(radius, default_unit=u.arcsec)
+
+    # The server's DR4 schema spells its bounds minValue/maxValue, which JSON
+    # Schema ignores, so the vendored copy (kept identical to the server's)
+    # enforces none of them; they are checked here. `epoch` (2017.5 or 2000.0)
+    # is an enum, which the schema does enforce.
+    for field, value, low, high in (("ra", ra_deg, 0.0, 360.0), ("dec", dec_deg, -90.0, 90.0),
+                                    ("radius", radius_arcsec, 0.0, None)):
+        if value < low or (high is not None and value > high) or (field == "radius" and value == 0):
+            return refusal(
+                ToolErrorCode.INVALID_ARGUMENT, ConstraintSource.CLIENT_POLICY,
+                field=field, value=value,
+                message=(f"`{field}` = {value:g} is outside the valid range "
+                         f"({low:g} to {'unbounded' if high is None else format(high, 'g')}"
+                         f"{', exclusive of 0' if field == 'radius' else ''})."))
+
+    radius_error = _radius_too_large_error(radius_arcsec)
+    if radius_error:
+        return radius_error
+
+    params: Dict[str, Any] = {
+        "ra": ra_deg,
+        "dec": dec_deg,
+        "radius": radius_arcsec,
+    }
+    if epoch is not None:
+        params["epoch"] = epoch
+    column_list = _parse_columns(columns)
+    if column_list:
+        params["columns"] = column_list
+
+    if column_list:
+        column_error = _unknown_columns_error(
+            "gaia/dr4/gaia_dr4_cone_search_request.json",
+            column_list,
+            "Gaia DR4 (source)",
+            'Call get_catalog_columns("gaia", "source", release="dr4") for the real names.',
+        )
+        if column_error:
+            return column_error
+
+    validation_error = _validate("gaia/dr4/gaia_dr4_cone_search_request.json", params)
+    if validation_error:
+        return validation_error
+
+    column_param = _columns_param(column_list)
+    if column_param:
+        params["columns"] = column_param
+
+    path = "/astro/data/gaia/dr4/source_catalog/cone-search"
+    result = _request(path, params)
+    return _envelope(result, path)
+
+
+@tool
+def gaia_dr4_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str, Any]:
+    try:
+        source_id_int = int(source_id)
+    except ValueError:
+        return {
+            "error": ToolErrorCode.VALIDATION_FAILED.value,
+            "constraint": ConstraintSource.SERVER.value,
+            "message": "source_id must be an integer",
+            "path": ["source_id"],
+        }
+
+    if columns is None:
+        columns = DEFAULT_GAIA_COLUMNS
+    request_data: Dict[str, Any] = {"release": "dr4", "source_id": source_id_int}
+    column_list = _parse_columns(columns)
+    if column_list:
+        request_data["columns"] = column_list
+
+    if column_list:
+        column_error = _unknown_columns_error(
+            "gaia/dr4/gaia_dr4_source_id_request.json",
+            column_list,
+            "Gaia DR4 (source)",
+            'Call get_catalog_columns("gaia", "source", release="dr4") for the real names.',
+        )
+        if column_error:
+            return column_error
+
+    validation_error = _validate("gaia/dr4/gaia_dr4_source_id_request.json", request_data)
+    if validation_error:
+        return validation_error
+
+    column_param = _columns_param(column_list)
+    path = f"/astro/data/gaia/dr4/{source_id_int}"
+    if column_param:
+        path = f"{path}/dm/{_path_segment('columns', column_param, safe=',')}"
+
+    result = _request(path, {})
+    return _envelope(result, path)
+
+
+@tool
 def file_cone_search(
     ra: str,
     dec: str,
@@ -2614,6 +2717,7 @@ CATALOG_METADATA_TABLES = {
     ("gaia", "dr2", "source_catalog"),
     ("gaia", "edr3", "source_catalog"),
     ("gaia", "dr3", "source_catalog"),
+    ("gaia", "dr4", "source_catalog"),
     ("galex", "gr6", "gasc"),
     ("galex", "gr6", "gasc_seccat"),
     ("twomass", "allsky", "psc"),

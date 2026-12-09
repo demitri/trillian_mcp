@@ -21,6 +21,8 @@ from server_skeleton import (
     fits_header_search as fits_header_search_impl,
     gaia_dr3_cone_search as gaia_dr3_cone_search_impl,
     gaia_dr3_lookup as gaia_dr3_lookup_impl,
+    gaia_dr4_cone_search as gaia_dr4_cone_search_impl,
+    gaia_dr4_lookup as gaia_dr4_lookup_impl,
     gaia_edr3_cone_search as gaia_edr3_cone_search_impl,
     gaia_edr3_lookup as gaia_edr3_lookup_impl,
     galex_gasc_lookup as galex_gasc_lookup_impl,
@@ -99,6 +101,24 @@ def gaia_dr3_cone_search(
 def gaia_dr3_lookup(source_id: str, columns: str | None = None) -> dict:
     """Lookup a single Gaia DR3 source by source_id."""
     return gaia_dr3_lookup_impl(source_id=source_id, columns=columns)
+
+
+@mcp.tool()
+def gaia_dr4_cone_search(
+    ra: str,
+    dec: str,
+    radius: str,
+    columns: str | None = None,
+    epoch: float | None = None,
+) -> dict:
+    """Cone search the Gaia DR4 source catalog. Use strings for ra/dec; include the sign for dec (e.g. -23:20:36). If columns is omitted a useful default set (source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag) is returned; pass a comma-separated list to request others. epoch is 2017.5 (the catalog epoch, the default) or 2000.0 (J2000 positions, ra_j2000/dec_j2000); it chooses which positions the cone is searched on."""
+    return gaia_dr4_cone_search_impl(ra=ra, dec=dec, radius=radius, columns=columns, epoch=epoch)
+
+
+@mcp.tool()
+def gaia_dr4_lookup(source_id: str, columns: str | None = None) -> dict:
+    """Lookup a single Gaia DR4 source by source_id."""
+    return gaia_dr4_lookup_impl(source_id=source_id, columns=columns)
 
 
 @mcp.tool()
@@ -225,7 +245,7 @@ def image_cutout(
 
 @mcp.tool()
 def catalog_metadata(dataset: str, release: str, catalog: str) -> dict:
-    """Which columns of a catalog are indexed — the ones worth filtering or sorting on. Supported: gaia/dr2/source_catalog, gaia/edr3/source_catalog, gaia/dr3/source_catalog, galex/gr6/gasc, galex/gr6/gasc_seccat, twomass/allsky/psc, wise/allwise/asc. Note this endpoint spells 2MASS "twomass" where the rest of the API spells it "2mass"."""
+    """Which columns of a catalog are indexed — the ones worth filtering or sorting on. Supported: gaia/dr2/source_catalog, gaia/edr3/source_catalog, gaia/dr3/source_catalog, gaia/dr4/source_catalog, galex/gr6/gasc, galex/gr6/gasc_seccat, twomass/allsky/psc, wise/allwise/asc. Note this endpoint spells 2MASS "twomass" where the rest of the API spells it "2mass"."""
     return catalog_metadata_impl(dataset=dataset, release=release, catalog=catalog)
 
 

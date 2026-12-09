@@ -45,6 +45,8 @@ assumption — the model relays it, the user decides:
 |---|---|
 | `gaia_dr3_cone_search` | Cone search the Gaia DR3 source catalog |
 | `gaia_dr3_lookup` | Look up a single Gaia DR3 source by `source_id` |
+| `gaia_dr4_cone_search` | Cone search the Gaia DR4 source catalog, on J2017.5 or J2000.0 positions (`epoch`) |
+| `gaia_dr4_lookup` | Look up a single Gaia DR4 source by `source_id` |
 | `gaia_edr3_cone_search` | Retired: returns a `catalog_retired` error naming `gaia_dr3_cone_search` † |
 | `gaia_edr3_lookup` | Retired: returns a `catalog_retired` error naming `gaia_dr3_lookup` † |
 | `two_mass_cone_search` | Cone search the 2MASS point source catalog |
@@ -226,6 +228,7 @@ Then ask about the sky.
 
 ```sh
 python3 demo_cli.py gaia-dr3-cone-search --ra "83.633d" --dec="+22.0145d" --radius "3m"
+python3 demo_cli.py gaia-dr4-cone-search --ra "83.633d" --dec="+22.0145d" --radius "3m" --epoch 2000.0
 python3 demo_cli.py --help    # one subcommand per tool
 
 python3 demo_tests.py           # offline checks, plus live ones if the server answers

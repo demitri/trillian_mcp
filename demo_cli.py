@@ -12,6 +12,8 @@ from server_skeleton import (
     filename_search,
     gaia_dr3_cone_search,
     gaia_dr3_lookup,
+    gaia_dr4_cone_search,
+    gaia_dr4_lookup,
     gaia_edr3_cone_search,
     gaia_edr3_lookup,
     file_metadata,
@@ -69,6 +71,17 @@ def main() -> None:
     gaia_dr3_lookup_cmd = subparsers.add_parser("gaia-dr3-lookup")
     gaia_dr3_lookup_cmd.add_argument("--source-id", required=True)
     gaia_dr3_lookup_cmd.add_argument("--columns")
+
+    gaia_dr4_cone = subparsers.add_parser("gaia-dr4-cone-search")
+    gaia_dr4_cone.add_argument("--ra", required=True)
+    gaia_dr4_cone.add_argument("--dec", required=True, help="Use --dec=-23:20:36 to avoid flag parsing.")
+    gaia_dr4_cone.add_argument("--radius", required=True)
+    gaia_dr4_cone.add_argument("--columns")
+    gaia_dr4_cone.add_argument("--epoch", type=float, choices=[2017.5, 2000.0])
+
+    gaia_dr4_lookup_cmd = subparsers.add_parser("gaia-dr4-lookup")
+    gaia_dr4_lookup_cmd.add_argument("--source-id", required=True)
+    gaia_dr4_lookup_cmd.add_argument("--columns")
 
     file_cone = subparsers.add_parser("file-cone-search")
     file_cone.add_argument("--ra", required=True)
@@ -170,6 +183,10 @@ def main() -> None:
         result = gaia_dr3_cone_search(args.ra, args.dec, args.radius, columns=args.columns)
     elif args.command == "gaia-dr3-lookup":
         result = gaia_dr3_lookup(args.source_id, columns=args.columns)
+    elif args.command == "gaia-dr4-cone-search":
+        result = gaia_dr4_cone_search(args.ra, args.dec, args.radius, columns=args.columns, epoch=args.epoch)
+    elif args.command == "gaia-dr4-lookup":
+        result = gaia_dr4_lookup(args.source_id, columns=args.columns)
     elif args.command == "file-cone-search":
         result = file_cone_search(
             args.ra,

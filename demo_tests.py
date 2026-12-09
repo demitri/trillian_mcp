@@ -226,6 +226,28 @@ def offline_valid(r: Results) -> None:
     r.equal("gaia dr3 lookup: path", call["path"],
             "/astro/data/gaia/dr3/4038848092638268032/dm/ra,dec")
 
+    with recording() as rec:
+        server_skeleton.gaia_dr4_cone_search(ra="12h34m22s", dec="-34.56d", radius="70 arcsec",
+                                              columns="source_id,ra_j2000", epoch=2000.0)
+        call = rec.call
+    r.equal("gaia dr4 cone: path", call["path"],
+            "/astro/data/gaia/dr4/source_catalog/cone-search")
+    r.equal("gaia dr4 cone: columns joined", call["params"]["columns"], "source_id,ra_j2000")
+    r.equal("gaia dr4 cone: epoch sent", call["params"]["epoch"], 2000.0)
+
+    with recording() as rec:
+        server_skeleton.gaia_dr4_cone_search(ra="10d", dec="10d", radius="9 arcsec")
+        call = rec.call
+    r.check("gaia dr4 cone: epoch omitted by default", "epoch" not in call["params"], call["params"])
+    r.equal("gaia dr4 cone: default columns", call["params"]["columns"],
+            server_skeleton.DEFAULT_GAIA_COLUMNS)
+
+    with recording() as rec:
+        server_skeleton.gaia_dr4_lookup("4038848092638268032", columns="ra,dec")
+        call = rec.call
+    r.equal("gaia dr4 lookup: path", call["path"],
+            "/astro/data/gaia/dr4/4038848092638268032/dm/ra,dec")
+
     # The retired EDR3 tools send nothing and name their replacement.
     for name, args, replacement in [
         ("gaia_edr3_cone_search", dict(ra="12h34m22s", dec="-34.56d", radius="70 arcsec"),
@@ -411,6 +433,12 @@ def offline_valid(r: Results) -> None:
     r.equal("catalog metadata: path", call["path"], "/astro/data/wise/allwise/asc/metadata")
 
     with recording() as rec:
+        server_skeleton.catalog_metadata("gaia", "dr4", "source_catalog")
+        call = rec.call
+    r.equal("catalog metadata: gaia dr4 path", call["path"],
+            "/astro/data/gaia/dr4/source_catalog/metadata")
+
+    with recording() as rec:
         server_skeleton.catalog_metadata("gaia", "dr3", "source_catalog")
         call = rec.call
     r.equal("catalog metadata: gaia dr3 path", call["path"],
@@ -508,6 +536,9 @@ def offline_invalid(r: Results) -> None:
                 res = server_skeleton.gaia_dr3_cone_search(**kw)
             r.error_is(f"gaia dr3 cone: {label} refused", res, ToolErrorCode.INVALID_ARGUMENT)
             r.equal(f"gaia dr3 cone: {label} sends no request", rec.calls, [])
+        r.error_is("gaia dr4 lookup: out-of-range source_id",
+                   server_skeleton.gaia_dr4_lookup("12"),
+                   ToolErrorCode.VALIDATION_FAILED)
         r.error_is("gaia dr3 lookup: non-integer source_id",
                    server_skeleton.gaia_dr3_lookup("abc"),
                    ToolErrorCode.VALIDATION_FAILED)
@@ -1073,6 +1104,8 @@ def consistency(r: Results) -> None:
         "two_mass_lookup": dict(designation="00390556+0003277"),
         "gaia_dr3_cone_search": dict(ra="10d", dec="10d", radius="9 arcsec"),
         "gaia_dr3_lookup": dict(source_id="4038848092638268032"),
+        "gaia_dr4_cone_search": dict(ra="10d", dec="10d", radius="9 arcsec"),
+        "gaia_dr4_lookup": dict(source_id="4038848092638268032"),
         "wise_allwise_cone_search": dict(ra="10d", dec="10d", radius="9 arcsec"),
         "wise_allwise_lookup": dict(designation="J234939.38-430146.9"),
         "galex_gasc_lookup": dict(ggoid="2554106137793265665"),
@@ -1107,6 +1140,8 @@ def consistency(r: Results) -> None:
             dict(filename="aJ_asky_980420n_s055_0001.fits", dataset="2mass.allsky"),
         ("galex_gasc_region_query", "catalog"):
             dict(region="[[1,1],[1,2],[2,2]]"),
+        ("gaia_dr4_cone_search", "epoch"):
+            dict(ra="10d", dec="10d", radius="9 arcsec"),
         ("fits_header_search", "value_operator"): dict(value="1"),
         ("fits_header_search", "keyword_operator"):
             dict(keyword="TELESCOP", value="x", value_operator="is"),

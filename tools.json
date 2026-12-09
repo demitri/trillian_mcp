@@ -197,6 +197,66 @@
       }
     },
     {
+      "name": "gaia_dr4_cone_search",
+      "description": "Cone search the Gaia DR4 source catalog. Parameters accept astronomer-friendly strings and are normalized by the service.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ra": {
+            "type": "string",
+            "description": "Right ascension (e.g., 12.5d, 12h34m23s, 12:34:33)"
+          },
+          "dec": {
+            "type": "string",
+            "description": "Declination (e.g., -23.3d, -23:20:36)"
+          },
+          "radius": {
+            "type": "string",
+            "description": "Search radius (e.g., 70 arcsec, 0.01 deg, 2')"
+          },
+          "columns": {
+            "type": "string",
+            "description": "Comma-separated Gaia DR4 columns to return"
+          },
+          "epoch": {
+            "type": "number",
+            "enum": [
+              2017.5,
+              2000.0
+            ],
+            "description": "Position epoch the cone is searched on: 2017.5 (catalog epoch, default) or 2000.0 (J2000, ra_j2000/dec_j2000)"
+          }
+        },
+        "required": [
+          "ra",
+          "dec",
+          "radius"
+        ]
+      }
+    },
+    {
+      "name": "gaia_dr4_lookup",
+      "description": "Lookup a single Gaia DR4 source by source_id.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "description": "Gaia DR4 source_id"
+          },
+          "columns": {
+            "type": "string",
+            "description": "Comma-separated Gaia DR4 columns to return"
+          }
+        },
+        "required": [
+          "source_id"
+        ]
+      }
+    },
+    {
       "name": "gaia_edr3_lookup",
       "description": "RETIRED: the Gaia EDR3 table was dropped from the server. Always returns a catalog_retired error naming gaia_dr3_lookup, the replacement; sends no request.",
       "input_schema": {
