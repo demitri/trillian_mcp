@@ -225,7 +225,7 @@ def image_cutout(
 
 @mcp.tool()
 def catalog_metadata(dataset: str, release: str, catalog: str) -> dict:
-    """Which columns of a catalog are indexed — the ones worth filtering or sorting on. Supported: gaia/dr2/source_catalog, gaia/edr3/source_catalog, galex/gr6/gasc, galex/gr6/gasc_seccat, twomass/allsky/psc, wise/allwise/asc. Note this endpoint spells 2MASS "twomass" where the rest of the API spells it "2mass"."""
+    """Which columns of a catalog are indexed — the ones worth filtering or sorting on. Supported: gaia/dr2/source_catalog, gaia/edr3/source_catalog, gaia/dr3/source_catalog, galex/gr6/gasc, galex/gr6/gasc_seccat, twomass/allsky/psc, wise/allwise/asc. Note this endpoint spells 2MASS "twomass" where the rest of the API spells it "2mass"."""
     return catalog_metadata_impl(dataset=dataset, release=release, catalog=catalog)
 
 

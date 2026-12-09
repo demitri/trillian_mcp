@@ -2560,6 +2560,7 @@ def galex_gasc_region_query(
 CATALOG_METADATA_TABLES = {
     ("gaia", "dr2", "source_catalog"),
     ("gaia", "edr3", "source_catalog"),
+    ("gaia", "dr3", "source_catalog"),
     ("galex", "gr6", "gasc"),
     ("galex", "gr6", "gasc_seccat"),
     ("twomass", "allsky", "psc"),
