@@ -71,6 +71,7 @@
 					]
 				}
 			},
+			"additionalProperties": false,
 			"required": [
 				"value",
 				"comparison"
@@ -100,7 +101,8 @@
 							"galex",
 							"des",
 							"2mass",
-							"wise"
+							"wise",
+							"spherex"
 						]
 					},
 					{

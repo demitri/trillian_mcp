@@ -1799,8 +1799,9 @@ def fits_header_search(
     """
     Search the indexed FITS headers (``POST /astro/data/fits-header-search``).
 
-    Simple form: give a `value` and a `value_operator` — e.g. value="SDSS 2.5-M",
-    value_operator="is". Text comparisons are is/contains/starts with/ends with;
+    Simple form: give a `value` and a `value_operator` — e.g. value="'2.5m'",
+    value_operator="is" (a FITS string value is stored with its single quotes:
+    "is" needs them, "contains" does not). Text comparisons are is/contains/starts with/ends with;
     numeric comparisons are equals/greater than/less than and make the value a
     number. Narrow with `filename_contains`. `datasets` (sdss, galex, des, 2mass,
     wise, or dataset.release such as spherex.dr1) and `channels` (survey.channel
