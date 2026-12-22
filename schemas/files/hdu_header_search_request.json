@@ -1,6 +1,6 @@
 {
-	"$schema": "https://json-schema.org/draft/2020-12/schema",
-	"$id": "http://trillianverse.org/schemas/datasets/allwise",
+	"$schema": "http://json-schema.org/draft-07/schema#",
+	"id": "http://trillianverse.org/schemas/datasets/allwise",
 	"title": "Trillian API HDU Header Query Request",
 	"description": "A search against the HDU headers that are indexed in the Trillian database.",
 	"type": "object",
@@ -12,58 +12,47 @@
 			"uniqueItems": true,
 			"minItems": 1,
 			"items": {
-				"oneOf": [
-					{
-						"type": "object",
-						"properties": {
-							"keyword": {
-								"type": "string",
-								"pattern" : "[A-Z0-9_-]"
-
-							},
-							"kw_operator" : {
-								"type" : "string",
-								"enum" : ["is", "contains", "starts with", "ends with"]
-							},
-							"value": {
-								"type": "string"
-							},
-							"value_operator": {
-								"type": "string",
-								"enum": ["is", "contains", "starts with","ends with"]
-							}
-						},
-						"oneOf" : [
-							{ "required": ["keyword", "kw_operator"] },
-							{ "required": ["value", "value_operator"] },
-							{ "required": ["keyword", "kw_operator", "value", "value_operator"] }
-						]
+				"type": "object",
+				"properties": {
+					"keyword": {
+						"type": "string",
+						"pattern": "[A-Z0-9_-]"
 					},
-					{
-						"type": "object",
-						"properties": {
-							"keyword": {
-								"type": "string"
-							},
-							"kw_operator" : {
-								"type" : "string",
-								"enum" : ["is", "contains", "starts with", "ends with"]
-							},
-							"value": {
-								"type": "number"
-							},
-							"value_operator": {
-								"type": "string",
-								"enum": ["equals", "greater than", "less than"]
-							}
-						},
-						"oneOf" : [
-							{ "required": ["keyword", "kw_operator"] },
-							{ "required": ["value", "value_operator"] },
-							{ "required": ["keyword", "kw_operator", "value", "value_operator"] }
-						]
+					"kw_operator": {
+						"type": "string",
+						"enum": ["is", "contains", "starts with", "ends with"]
+					},
+					"value": {
+						"type": ["string", "number"]
+					},
+					"value_operator": {
+						"type": "string"
 					}
-				]
+				},
+				"additionalProperties": false,
+				"dependencies": {
+					"kw_operator": ["keyword"],
+					"value_operator": ["value"]
+				},
+				"anyOf": [
+					{ "required": ["keyword", "kw_operator"] },
+					{ "required": ["value", "value_operator"] }
+				],
+				"if": {
+					"required": ["value"],
+					"properties": { "value": { "type": "number" } }
+				},
+				"then": {
+					"required": ["value_operator"],
+					"properties": {
+						"value_operator": { "type": "string", "enum": ["equals", "greater than", "less than"] }
+					}
+				},
+				"else": {
+					"properties": {
+						"value_operator": { "type": "string", "enum": ["is", "contains", "starts with", "ends with"] }
+					}
+				}
 			}
 		},
 		"filename_query": {
@@ -126,14 +115,7 @@
 			"minItems": 1,
 			"items": {
 				"type": "string",
-				"oneOf": [
-					{
-						"pattern": "^[0-9a-z]+\\.[0-9a-z]$"
-					},
-					{
-						"pattern": "^[0-9a-z]+\\.[0-9a-z]\\.[0-9a-z]$"
-					}
-				]
+				"pattern": "^[0-9a-z]+(\\.[0-9a-z]+){1,2}$"
 			}
 		},
 		"limit" : {

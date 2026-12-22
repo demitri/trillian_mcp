@@ -356,11 +356,11 @@
           },
           "datasets": {
             "type": "string",
-            "description": "Comma-separated datasets"
+            "description": "Comma-separated; restricts the result: sdss, galex, des, 2mass, wise, or dataset.release such as spherex.dr1"
           },
           "channels": {
             "type": "string",
-            "description": "Comma-separated dataset.channel values"
+            "description": "Comma-separated survey.channel or survey.release.channel (galex.nuv, sdss.dr9.r); restricts the result, leaving out HDUs with no channel assigned"
           },
           "limit": {
             "type": "integer",
