@@ -356,7 +356,7 @@
           },
           "datasets": {
             "type": "string",
-            "description": "Comma-separated; restricts the result: sdss, galex, des, 2mass, wise, or dataset.release such as spherex.dr1"
+            "description": "Comma-separated; restricts the result: sdss, galex, des, 2mass, wise, spherex, or dataset.release such as spherex.dr1"
           },
           "channels": {
             "type": "string",

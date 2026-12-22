@@ -1804,10 +1804,11 @@ def fits_header_search(
     "is" needs them, "contains" does not). Text comparisons are is/contains/starts with/ends with;
     numeric comparisons are equals/greater than/less than and make the value a
     number. Narrow with `filename_contains`. `datasets` (sdss, galex, des, 2mass,
-    wise, or dataset.release such as spherex.dr1) and `channels` (survey.channel
+    wise, spherex, or dataset.release such as spherex.dr1) and `channels` (survey.channel
     or survey.release.channel, e.g. galex.nuv; HDUs with no channel assigned are
     left out) restrict the result; with both, both must hold. They do not always
-    make a search faster: a search the server cannot finish in 80 s is refused.
+    make a search faster: a search the server cannot finish in 80 s is refused,
+    and this client gives up sooner (TRILLIAN_TIMEOUT_S, 20 s by default).
 
     Multi-clause form: pass `header_query` as a JSON array of clause objects,
     e.g. ``[{"value":100,"value_operator":"greater than"}]``. Give either the
