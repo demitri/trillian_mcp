@@ -1775,7 +1775,9 @@ def fits_header_search(
     simple arguments or `header_query`, not both.
 
     A `keyword` (with `keyword_operator`, "is" by default) restricts a clause to
-    that header keyword, with or without a value.
+    that header keyword, with or without a value. Header keywords are upper case.
+    In `header_query` a clause spells them `keyword` and `kw_operator`, and a
+    keyword-only clause needs both.
     """
     for field, given in (("keyword", keyword), ("keyword_operator", keyword_operator),
                          ("value", value), ("value_operator", value_operator),
