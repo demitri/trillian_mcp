@@ -306,14 +306,14 @@
     },
     {
       "name": "fits_header_search",
-      "description": "Search the indexed FITS headers by value. Restricting to a named header keyword is currently rejected by the server's own request schema.",
+      "description": "Search the indexed FITS headers by value. A search may name a header keyword, a value, or both.",
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "keyword": {
             "type": "string",
-            "description": "Header keyword, e.g. TELESCOP. Currently refused by the server's request schema; the tool explains this rather than failing cryptically."
+            "description": "Header keyword, e.g. TELESCOP. With or without a value."
           },
           "keyword_operator": {
             "type": "string",

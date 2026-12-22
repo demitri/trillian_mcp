@@ -96,7 +96,8 @@ its full extent.
 ## Pointing at a server
 
 `TRILLIAN_BASE_URL` selects the server (default `https://api.trillianverse.org`);
-`TRILLIAN_TIMEOUT_S` sets the per-request timeout.
+`TRILLIAN_TIMEOUT_S` sets the per-request timeout (20 s). `fits_header_search` waits at least 90 s, because the
+server takes up to 80 s to answer that a search is too slow; an MCP host with a shorter tool-call limit ends it first.
 
 **`resolve_scidd`, `list_datasets` and `get_catalog_columns` need a server
 running the `scidd-1.0-alignment` branch.** `GET /resolve` and `GET /registry`
@@ -146,10 +147,6 @@ These are defects in the API server, not in this service. Each is reported by
 the tool that hits it, with an explanation, rather than surfacing as a bare
 404 or a validation error that blames the caller:
 
-- **FITS header search by keyword is impossible.** The server's
-  `hdu_header_search_request.json` has overlapping nested `oneOf` branches, so
-  any clause naming a `keyword` matches more than one branch and fails
-  validation — on the server as much as here. Only value-only clauses work.
 - **2MASS cutouts are unreachable.** The cutout request schema spells the
   dataset `twomass` while the server's own maximum-radius table is keyed
   `2mass`, so one spelling fails validation and the other 404s.

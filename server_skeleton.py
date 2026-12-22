@@ -29,6 +29,9 @@ SCHEMA_ROOT = Path(
 
 TRILLIAN_BASE_URL = os.environ.get("TRILLIAN_BASE_URL", "https://api.trillianverse.org").rstrip("/")
 TRILLIAN_TIMEOUT_S = float(os.environ.get("TRILLIAN_TIMEOUT_S", "20"))
+#: The server stops a header search after 80 s and says how to narrow it, so
+#: this route is waited for longer than that.
+HEADER_SEARCH_TIMEOUT_S = max(TRILLIAN_TIMEOUT_S, 90.0)
 
 # Catalog cone searches (2MASS, Gaia) accept a radius up to this many arcsec.
 # This mirrors the "maximum" the Trillian request schemas enforce; checking it
@@ -117,9 +120,6 @@ class ToolErrorCode(str, Enum):
     NON_JSON_RESPONSE = "non_json_response"
     #: a SciDD 1.0 §7.5 resolution error returned by GET /resolve
     RESOLUTION_FAILED = "resolution_failed"
-    #: the server's own request schema rejects a request the endpoint documents
-    #: as legal — the caller did nothing wrong and cannot fix it by retrying
-    SERVER_SCHEMA_DEFECT = "server_schema_defect"
 
 
 class ConstraintSource(str, Enum):
@@ -161,8 +161,8 @@ class AngleParseError(ValueError):
 #: Error codes that refuse the caller's input. Every one of these MUST carry a
 #: `constraint` naming why (see ConstraintSource); the offline tests enforce
 #: it. The remaining codes describe an outcome rather than a refusal —
-#: request_failed, endpoint_unavailable, non_json_response, resolution_failed,
-#: server_schema_defect — and carry no constraint.
+#: request_failed, endpoint_unavailable, non_json_response, resolution_failed —
+#: and carry no constraint.
 INPUT_REFUSAL_CODES = frozenset({
     ToolErrorCode.VALIDATION_FAILED,
     ToolErrorCode.INVALID_ARGUMENT,
@@ -439,8 +439,9 @@ class TransportError(Exception):
 
 def _http(method: str, path: str, **kwargs: Any) -> ToolResult:
     url = f"{TRILLIAN_BASE_URL}{path}"
+    kwargs.setdefault("timeout", TRILLIAN_TIMEOUT_S)
     try:
-        resp = requests.request(method, url, timeout=TRILLIAN_TIMEOUT_S, **kwargs)
+        resp = requests.request(method, url, **kwargs)
     except requests.RequestException as exc:
         # Never swallowed: the caller turns this into a request_failed error
         # naming the URL and the underlying exception.
@@ -495,10 +496,10 @@ def _request(path: str, params: Dict[str, Any]) -> ToolResult:
     return _http("GET", path, params=params)
 
 
-def _request_post(path: str, body: Dict[str, Any]) -> ToolResult:
+def _request_post(path: str, body: Dict[str, Any], **kwargs: Any) -> ToolResult:
     # The API's RequireJSON middleware rejects any POST that is not
     # application/json; `json=` sets that header.
-    return _http("POST", path, json=body)
+    return _http("POST", path, json=body, **kwargs)
 
 
 def _transport_error(exc: TransportError) -> Dict[str, Any]:
@@ -1742,47 +1743,6 @@ def images_in_polygon(
     return payload
 
 
-def _hdu_keyword_clause_error(clauses: Any) -> Optional[Dict[str, Any]]:
-    """
-    Refuse a header clause that names a `keyword`, with the reason.
-
-    The server's hdu_header_search_request.json cannot accept one. Its clause
-    schema is a `oneOf` over a string-valued and a number-valued form, and
-    inside each of those another `oneOf` over three required-property sets:
-
-    * a keyword-only clause satisfies BOTH outer forms (neither constrains a
-      value that is not there), so the outer `oneOf` matches twice and fails;
-    * a keyword+value clause satisfies ALL THREE inner required-sets, so the
-      inner `oneOf` matches three times and fails.
-
-    Only a value-only clause validates. The server validates requests against
-    this same schema, so a keyword clause is rejected there too — with
-    "'SDSS' is not of type 'number'", which blames the caller for a defect in
-    the schema. Naming it is the only honest answer; the fix belongs upstream.
-    """
-    if not isinstance(clauses, list):
-        return None
-    offending = [clause for clause in clauses
-                 if isinstance(clause, dict) and "keyword" in clause]
-    if not offending:
-        return None
-    return {
-        "error": ToolErrorCode.SERVER_SCHEMA_DEFECT.value,
-        "endpoint": "/astro/data/fits-header-search",
-        "field": "keyword",
-        "message": (
-            "Searching by header keyword is not currently possible: the server's own "
-            "request schema for this endpoint rejects every clause that names a "
-            "`keyword` (its nested `oneOf` branches overlap, so such a clause matches "
-            "more than one branch and fails). This is a defect in the server's schema, "
-            "not a problem with the request, and retrying will not help. What does "
-            "work is a value-only search: give `value` and `value_operator` with no "
-            "`keyword`, which matches the value against the indexed headers. Restrict "
-            "it with `datasets`, `channels` or `filename_contains`."
-        ),
-    }
-
-
 @tool
 def fits_header_search(
     keyword: Optional[str] = None,
@@ -1807,18 +1767,15 @@ def fits_header_search(
     wise, spherex, or dataset.release such as spherex.dr1) and `channels` (survey.channel
     or survey.release.channel, e.g. galex.nuv; HDUs with no channel assigned are
     left out) restrict the result; with both, both must hold. They do not always
-    make a search faster: a search the server cannot finish in 80 s is refused,
-    and this client gives up sooner (TRILLIAN_TIMEOUT_S, 20 s by default).
+    make a search faster: a search the server cannot finish in 80 s is refused
+    (status 422, with the server's advice on narrowing it).
 
     Multi-clause form: pass `header_query` as a JSON array of clause objects,
     e.g. ``[{"value":100,"value_operator":"greater than"}]``. Give either the
     simple arguments or `header_query`, not both.
 
-    Restricting a search to a named `keyword` is accepted as an argument but
-    currently refused with `server_schema_defect`: the server's request schema
-    rejects every keyword-bearing clause (see _hdu_keyword_clause_error). The
-    argument is kept so the refusal explains itself, rather than the parameter
-    silently disappearing from the tool.
+    A `keyword` (with `keyword_operator`, "is" by default) restricts a clause to
+    that header keyword, with or without a value.
     """
     for field, given in (("keyword", keyword), ("keyword_operator", keyword_operator),
                          ("value", value), ("value_operator", value_operator),
@@ -1870,6 +1827,13 @@ def fits_header_search(
                 "constraint": ConstraintSource.CLIENT_POLICY.value,
                 "field": "keyword_operator",
                 "message": "`keyword_operator` says how to match a `keyword`, but no keyword was given.",
+            }
+        if value is None and value_operator is not None:
+            return {
+                "error": ToolErrorCode.INVALID_ARGUMENT.value,
+                "constraint": ConstraintSource.CLIENT_POLICY.value,
+                "field": "value_operator",
+                "message": "`value_operator` says how to compare a `value`, but no value was given.",
             }
         if value is not None:
             if value_operator is None:
@@ -1959,10 +1923,6 @@ def fits_header_search(
                         "search with no clause would scan every indexed header."),
         }
 
-    clause_error = _hdu_keyword_clause_error(clauses)
-    if clause_error:
-        return clause_error
-
     body: Dict[str, Any] = {"header_query": clauses}
     if filename_contains:
         body["filename_query"] = {"value": filename_contains, "comparison": "contains"}
@@ -1979,7 +1939,8 @@ def fits_header_search(
     if validation_error:
         return validation_error
 
-    result = _request_post("/astro/data/fits-header-search", body)
+    result = _request_post("/astro/data/fits-header-search", body,
+                           timeout=HEADER_SEARCH_TIMEOUT_S)
     return _envelope(result, "/astro/data/fits-header-search")
 
 
