@@ -306,14 +306,14 @@
     },
     {
       "name": "fits_header_search",
-      "description": "Search the indexed FITS headers by value. Restricting to a named header keyword is currently rejected by the server's own request schema.",
+      "description": "Search the indexed FITS headers by value. A search may name a header keyword, a value, or both.",
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "keyword": {
             "type": "string",
-            "description": "Header keyword, e.g. TELESCOP. Currently refused by the server's request schema; the tool explains this rather than failing cryptically."
+            "description": "Header keyword in upper case, e.g. TELESCOP. With or without a value."
           },
           "keyword_operator": {
             "type": "string",
@@ -344,7 +344,7 @@
           },
           "header_query": {
             "type": "string",
-            "description": "JSON array of clause objects, for multi-clause searches"
+            "description": "JSON array of clause objects (keyword, kw_operator, value, value_operator), for multi-clause searches; a keyword-only clause needs keyword and kw_operator"
           },
           "returned_keywords": {
             "type": "string",
@@ -356,11 +356,11 @@
           },
           "datasets": {
             "type": "string",
-            "description": "Comma-separated datasets"
+            "description": "Comma-separated; restricts the result: sdss, galex, des, 2mass, wise, spherex, or dataset.release such as spherex.dr1"
           },
           "channels": {
             "type": "string",
-            "description": "Comma-separated dataset.channel values"
+            "description": "Comma-separated survey.channel or survey.release.channel (galex.nuv, sdss.dr9.r); restricts the result, leaving out HDUs with no channel assigned"
           },
           "limit": {
             "type": "integer",

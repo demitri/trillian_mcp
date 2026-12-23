@@ -342,6 +342,20 @@ def offline_valid(r: Results) -> None:
             call["json"]["filename_query"], {"value": "frame", "comparison": "contains"})
 
     with recording() as rec:
+        server_skeleton.fits_header_search(keyword="TELESCOP")
+        call = rec.call
+    r.equal("fits header search: a keyword alone is sent", call["json"]["header_query"],
+            [{"keyword": "TELESCOP", "kw_operator": "is"}])
+    r.check("fits header search: waits longer than the server's 80 s limit on a search",
+            call["timeout"] == max(server_skeleton.TRILLIAN_TIMEOUT_S, 90.0), repr(call["timeout"]))
+
+    too_slow = {"title": "Search too slow", "description": "add a `filename_query`"}
+    with recording(status=422, data=too_slow) as rec:
+        result = server_skeleton.fits_header_search(keyword="TELESCOP")
+    r.equal("fits header search: the server's own words reach the caller when a search is too slow",
+            result, {"status": 422, "data": too_slow})
+
+    with recording() as rec:
         server_skeleton.fits_header_search(value="100", value_operator="greater than")
         call = rec.call
     r.equal("fits header search: numeric clause value is a number",
@@ -722,17 +736,9 @@ def offline_invalid(r: Results) -> None:
         r.error_is("fits header search: numeric operator on non-numeric value",
                    server_skeleton.fits_header_search(value="abc", value_operator="greater than"),
                    ToolErrorCode.INVALID_ARGUMENT)
-        r.error_is("fits header search: keyword clause refused as a server schema defect",
-                   server_skeleton.fits_header_search(keyword="TELESCOP", value="SDSS",
-                                                      value_operator="is"),
-                   ToolErrorCode.SERVER_SCHEMA_DEFECT)
-        r.error_is("fits header search: keyword-only clause refused the same way",
-                   server_skeleton.fits_header_search(keyword="TELESCOP"),
-                   ToolErrorCode.SERVER_SCHEMA_DEFECT)
-        r.error_is("fits header search: keyword inside header_query refused too",
-                   server_skeleton.fits_header_search(
-                       header_query='[{"keyword":"EXPTIME","kw_operator":"is"}]'),
-                   ToolErrorCode.SERVER_SCHEMA_DEFECT)
+        r.error_is("fits header search: value_operator with a keyword but no value",
+                   server_skeleton.fits_header_search(keyword="TELESCOP", value_operator="is"),
+                   ToolErrorCode.INVALID_ARGUMENT)
         r.error_is("fits header search: both simple and multi-clause forms",
                    server_skeleton.fits_header_search(keyword="EXPTIME", header_query="[]"),
                    ToolErrorCode.INVALID_ARGUMENT)
@@ -1110,18 +1116,9 @@ def consistency(r: Results) -> None:
             for allowed in spec["enum"]:
                 with recording() as rec:
                     result = getattr(server_skeleton, name)(**baseline, **{field: allowed})
-                # keyword_operator is a special case: keyword clauses are
-                # refused wholesale by the server's schema defect, so no
-                # value of it can reach a request. Assert the reason, so the
-                # exemption cannot silently spread.
-                if (name, field) == ("fits_header_search", "keyword_operator"):
-                    r.equal(f"{name}.{field}={allowed!r} is refused only for the "
-                            "keyword-clause defect",
-                            result.get("error"), ToolErrorCode.SERVER_SCHEMA_DEFECT.value)
-                else:
-                    r.check(f"{name}: declared `{field}` value {allowed!r} is accepted",
-                            "error" not in result,
-                            json.dumps(result)[:200])
+                r.check(f"{name}: declared `{field}` value {allowed!r} is accepted",
+                        "error" not in result,
+                        json.dumps(result)[:200])
 
 
 # ---------------------------------------------------------------------------
