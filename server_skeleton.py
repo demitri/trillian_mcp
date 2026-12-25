@@ -1134,7 +1134,7 @@ def two_mass_lookup(
 
 
 @tool
-def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] = None) -> Dict[str, Any]:
+def gaia_dr4_cone_search(ra: str, dec: str, radius: str, columns: Optional[str] = None) -> Dict[str, Any]:
     if columns is None:
         columns = DEFAULT_GAIA_COLUMNS
     ra_deg = _parse_ra(ra)
@@ -1156,15 +1156,16 @@ def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str]
 
     if column_list:
         column_error = _unknown_columns_error(
-            "gaia/edr3/gaia_edr3_cone_search_request.json",
+            "gaia/dr4/gaia_dr4_cone_search_request.json",
             column_list,
-            "Gaia EDR3 (source)",
-            'Call get_catalog_columns("gaia", "source", release="edr3") for the real names.',
+            "Gaia DR4 (source)",
+            "The names are those of the released Gaia DR4 gaia_source table, plus ra_j2000 and dec_j2000; "
+            "get_catalog_columns does not list DR4.",
         )
         if column_error:
             return column_error
 
-    validation_error = _validate("gaia/edr3/gaia_edr3_cone_search_request.json", params)
+    validation_error = _validate("gaia/dr4/gaia_dr4_cone_search_request.json", params)
     if validation_error:
         return validation_error
 
@@ -1172,51 +1173,28 @@ def gaia_edr3_cone_search(ra: str, dec: str, radius: str, columns: Optional[str]
     if column_param:
         params["columns"] = column_param
 
-    path = "/astro/data/gaia/edr3/source_catalog/cone-search"
+    path = "/astro/data/gaia/dr4/source_catalog/cone-search"
     result = _request(path, params)
     return _envelope(result, path)
 
 
 @tool
-def gaia_edr3_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str, Any]:
-    try:
-        source_id_int = int(source_id)
-    except ValueError:
-        return {
-            "error": ToolErrorCode.VALIDATION_FAILED.value,
-            "constraint": ConstraintSource.SERVER.value,
-            "message": "source_id must be an integer",
-            "path": ["source_id"],
-        }
-
-    if columns is None:
-        columns = DEFAULT_GAIA_COLUMNS
-    request_data: Dict[str, Any] = {"release": "edr3", "source_id": source_id_int}
-    column_list = _parse_columns(columns)
-    if column_list:
-        request_data["columns"] = column_list
-
-    if column_list:
-        column_error = _unknown_columns_error(
-            "gaia/edr3/gaia_edr3_source_id_request.json",
-            column_list,
-            "Gaia EDR3 (source)",
-            'Call get_catalog_columns("gaia", "source", release="edr3") for the real names.',
-        )
-        if column_error:
-            return column_error
-
-    validation_error = _validate("gaia/edr3/gaia_edr3_source_id_request.json", request_data)
-    if validation_error:
-        return validation_error
-
-    column_param = _columns_param(column_list)
-    path = f"/astro/data/gaia/edr3/{source_id_int}"
-    if column_param:
-        path = f"{path}/dm/{_path_segment('columns', column_param, safe=',')}"
-
-    result = _request(path, {})
-    return _envelope(result, path)
+def gaia_dr4_lookup(source_id: str, columns: Optional[str] = None) -> Dict[str, Any]:
+    """
+    The API has no route for one DR4 source (no /astro/data/gaia/dr4/{source_id}),
+    so no request is sent and no other release is substituted.
+    """
+    return {
+        "error": ToolErrorCode.ENDPOINT_UNAVAILABLE.value,
+        "source_id": source_id,
+        "message": (
+            "Gaia DR4 lookup by source_id is not available: the Trillian API has no "
+            "route for a single DR4 source. No request was sent, so this says nothing "
+            "about whether the source exists. If its position is known, use "
+            "gaia_dr4_cone_search and match source_id. Do not substitute DR2, EDR3 or "
+            "DR3 values: a source's identifier may differ between releases."
+        ),
+    }
 
 
 @tool

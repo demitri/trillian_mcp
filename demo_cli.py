@@ -10,8 +10,8 @@ import warnings
 from server_skeleton import (
     file_cone_search,
     filename_search,
-    gaia_edr3_cone_search,
-    gaia_edr3_lookup,
+    gaia_dr4_cone_search,
+    gaia_dr4_lookup,
     file_metadata,
     fits_header_search,
     galex_gasc_lookup,
@@ -48,13 +48,13 @@ def main() -> None:
     two_mass_lookup_cmd.add_argument("--columns")
     two_mass_lookup_cmd.add_argument("--release", default="allsky")
 
-    gaia_cone = subparsers.add_parser("gaia-edr3-cone-search")
+    gaia_cone = subparsers.add_parser("gaia-dr4-cone-search")
     gaia_cone.add_argument("--ra", required=True)
     gaia_cone.add_argument("--dec", required=True, help="Use --dec=-23:20:36 to avoid flag parsing.")
     gaia_cone.add_argument("--radius", required=True)
     gaia_cone.add_argument("--columns")
 
-    gaia_lookup_cmd = subparsers.add_parser("gaia-edr3-lookup")
+    gaia_lookup_cmd = subparsers.add_parser("gaia-dr4-lookup")
     gaia_lookup_cmd.add_argument("--source-id", required=True)
     gaia_lookup_cmd.add_argument("--columns")
 
@@ -150,10 +150,10 @@ def main() -> None:
         result = two_mass_cone_search(args.ra, args.dec, args.radius, columns=args.columns, release=args.release)
     elif args.command == "two-mass-lookup":
         result = two_mass_lookup(args.designation, columns=args.columns, release=args.release)
-    elif args.command == "gaia-edr3-cone-search":
-        result = gaia_edr3_cone_search(args.ra, args.dec, args.radius, columns=args.columns)
-    elif args.command == "gaia-edr3-lookup":
-        result = gaia_edr3_lookup(args.source_id, columns=args.columns)
+    elif args.command == "gaia-dr4-cone-search":
+        result = gaia_dr4_cone_search(args.ra, args.dec, args.radius, columns=args.columns)
+    elif args.command == "gaia-dr4-lookup":
+        result = gaia_dr4_lookup(args.source_id, columns=args.columns)
     elif args.command == "file-cone-search":
         result = file_cone_search(
             args.ra,

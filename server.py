@@ -19,8 +19,8 @@ from server_skeleton import (
     file_metadata as file_metadata_impl,
     filename_search as filename_search_impl,
     fits_header_search as fits_header_search_impl,
-    gaia_edr3_cone_search as gaia_edr3_cone_search_impl,
-    gaia_edr3_lookup as gaia_edr3_lookup_impl,
+    gaia_dr4_cone_search as gaia_dr4_cone_search_impl,
+    gaia_dr4_lookup as gaia_dr4_lookup_impl,
     galex_gasc_lookup as galex_gasc_lookup_impl,
     galex_gasc_region_query as galex_gasc_region_query_impl,
     get_catalog_columns as get_catalog_columns_impl,
@@ -83,20 +83,20 @@ def two_mass_lookup(designation: str, columns: str | None = None, release: str =
 
 
 @mcp.tool()
-def gaia_edr3_cone_search(
+def gaia_dr4_cone_search(
     ra: str,
     dec: str,
     radius: str,
     columns: str | None = None,
 ) -> dict:
-    """Cone search the Gaia EDR3 source catalog. Use strings for ra/dec; include the sign for dec (e.g. -23:20:36). If columns is omitted a useful default set (source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag) is returned; pass a comma-separated list to request others."""
-    return gaia_edr3_cone_search_impl(ra=ra, dec=dec, radius=radius, columns=columns)
+    """Cone search the Gaia DR4 source catalog. Use strings for ra/dec (ICRS); include the sign for dec (e.g. -23:20:36). A radius without units is in arcseconds; the largest is 3600 arcsec (1 degree). ra and dec are returned in degrees at epoch J2017.5, not J2000, and the cone is compared with those J2017.5 positions: for a J2000 input position, a fast-moving star has moved by its proper motion times 17.5 years, so widen the radius if it is missing. ra_j2000,dec_j2000 are J2000.0 positions computed by Trillian (not released columns). Units: parallax mas; pmra (includes cos(dec)) and pmdec mas/yr; phot_g_mean_mag, phot_bp_mean_mag, phot_rp_mean_mag mag; radial_velocity km/s. A null value means the source has no such measurement. The reply is data.meta and data.rows: at most 5000 rows, in no particular order (not nearest or brightest first). If data.meta.truncated is true the list is incomplete; use a smaller radius. source_id and designation are text: keep them as text, never convert to a number. A star's DR4 source_id may differ from its DR3 or EDR3 one. If columns is omitted a default set (source_id,ra,dec,parallax,pmra,pmdec,phot_g_mean_mag) is returned; pass comma-separated Gaia DR4 column names to request others (e.g. ruwe,bp_rp,radial_velocity)."""
+    return gaia_dr4_cone_search_impl(ra=ra, dec=dec, radius=radius, columns=columns)
 
 
 @mcp.tool()
-def gaia_edr3_lookup(source_id: str, columns: str | None = None) -> dict:
-    """Lookup a single Gaia EDR3 source by source_id."""
-    return gaia_edr3_lookup_impl(source_id=source_id, columns=columns)
+def gaia_dr4_lookup(source_id: str, columns: str | None = None) -> dict:
+    """Look up one Gaia DR4 source by source_id. NOT AVAILABLE: the Trillian API has no route for one DR4 source, so this always returns an endpoint_unavailable error and sends no request. It returns no data for any identifier, which says nothing about whether the source exists. If the source's position is known, use gaia_dr4_cone_search and match source_id."""
+    return gaia_dr4_lookup_impl(source_id=source_id, columns=columns)
 
 
 @mcp.tool()
