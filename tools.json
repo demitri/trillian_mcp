@@ -584,7 +584,7 @@
           },
           "release": {
             "type": "string",
-            "description": "dr2/edr3 (gaia), gr6 (galex), allsky (twomass), allwise (wise)"
+            "description": "dr2/dr4 (gaia), gr6 (galex), allsky (twomass), allwise (wise)"
           },
           "catalog": {
             "type": "string",

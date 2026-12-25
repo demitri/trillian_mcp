@@ -394,6 +394,11 @@ def offline_valid(r: Results) -> None:
     r.equal("catalog metadata: path", call["path"], "/astro/data/wise/allwise/asc/metadata")
 
     with recording() as rec:
+        server_skeleton.catalog_metadata("gaia", "dr4", "source_catalog")
+        call = rec.call
+    r.equal("catalog metadata: gaia dr4 path", call["path"], "/astro/data/gaia/dr4/source_catalog/metadata")
+
+    with recording() as rec:
         server_skeleton.file_metadata("frame-irg-004055-1-0111.jpg")
         call = rec.call
     r.equal("file metadata: path", call["path"], "/metadata")

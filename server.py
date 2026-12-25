@@ -60,7 +60,7 @@ def list_datasets() -> dict:
 
 @mcp.tool()
 def get_catalog_columns(dataset: str, catalog: str, release: str | None = None) -> dict:
-    """List a catalog's column names and types, e.g. get_catalog_columns("gaia", "source", release="edr3") or ("2mass", "psc") or ("wise", "asc") or ("galex", "gasc"). Use this instead of guessing a column name for the `columns` argument of a catalog search."""
+    """List a catalog's column names and types, e.g. get_catalog_columns("2mass", "psc") or ("wise", "asc") or ("galex", "gasc"). It does not list Gaia DR4: for DR4 use the column names given by gaia_dr4_cone_search. Use this instead of guessing a column name for the `columns` argument of a catalog search."""
     return get_catalog_columns_impl(dataset=dataset, catalog=catalog, release=release)
 
 
@@ -206,7 +206,7 @@ def image_cutout(
 
 @mcp.tool()
 def catalog_metadata(dataset: str, release: str, catalog: str) -> dict:
-    """Which columns of a catalog are indexed — the ones worth filtering or sorting on. Supported: gaia/dr2/source_catalog, gaia/edr3/source_catalog, galex/gr6/gasc, galex/gr6/gasc_seccat, twomass/allsky/psc, wise/allwise/asc. Note this endpoint spells 2MASS "twomass" where the rest of the API spells it "2mass"."""
+    """Which columns of a catalog are indexed — the ones worth filtering or sorting on. Supported: gaia/dr2/source_catalog, gaia/dr4/source_catalog, galex/gr6/gasc, galex/gr6/gasc_seccat, twomass/allsky/psc, wise/allwise/asc. Note this endpoint spells 2MASS "twomass" where the rest of the API spells it "2mass"."""
     return catalog_metadata_impl(dataset=dataset, release=release, catalog=catalog)
 
 
